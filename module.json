@@ -1,0 +1,11 @@
+{
+  "id": "pf2e-npc-services",
+  "title": "PF2e NPC Services (NPC 서비스)",
+  "description": "NPC의 대출·대여·축복·저주 해주·운세·해로우 카드 서비스를 제공합니다.",
+  "version": "1.0.0",
+  "compatibility": { "minimum": "13", "verified": "14" },
+  "relationships": { "systems": [{ "id": "pf2e", "type": "system" }] },
+  "esmodules": ["scripts/main.js"],
+  "styles": ["styles/npc-services.css"],
+  "socket": true
+}
