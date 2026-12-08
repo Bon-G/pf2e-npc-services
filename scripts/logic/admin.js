@@ -32,8 +32,8 @@ export async function advanceDay({ days = 1 } = {}) {
     const cfg = getConfig();
     if (cfg.curseEnabled) {
       for (const actor of playerCharacters()) {
-        for (const [deityId, karma] of Object.entries(state.karma[actor.id] ?? {})) {
-          const tier = curseTier(karma, cfg), deity = getDeity(deityId);
+        for (const [deityId, points] of Object.entries(state.devotion[actor.id] ?? {})) {
+          const tier = curseTier(points, cfg), deity = getDeity(deityId);
           if (!tier || !deity || Math.random() * 100 >= (list(cfg.curseChance)[tier - 1] ?? 0)) continue;
           await attempt(`${actor.name} 저주`, async () => { const text = await applyCurse(state, actor, deity, tier); if (text) events.push({ actor, text }); });
         }
@@ -68,6 +68,8 @@ async function saveService({ service, faith, group }) {
   const npc = getActor(service.npcId);
   if (npc.type !== "npc") fail("NPC 액터에게만 서비스를 부여할 수 있습니다.");
   if (service.type === "blessing" && !(faith ?? npc.getFlag(ID, "faith"))) fail("축복 서비스는 NPC의 신앙을 선택해야 합니다.");
+  // 플레이어 화면에서 NPC의 이름·그림·소지품을 읽으려면 최소한 '제한됨'(1) 권한이 필요합니다.
+  if ((npc.ownership?.default ?? 0) < 1) await npc.update({ "ownership.default": 1 });
   const services = getServices();
   const i = services.findIndex(s => s.id === service.id);
   const data = { ...service, npcName: npc.name };

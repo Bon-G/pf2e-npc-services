@@ -1,4 +1,5 @@
-import { ID, uid, num, fail, updateState, getActor, getPC, assertOwner, findService, flagsOf, fmtGp, takeCp, physicalItems, priceCp, quantityOf, perOf, hasContents, itemCopy, registerAction, notify, setServices, getServices } from "./core.js";
+import { ID, uid, num, fail, updateState, getActor, getPC, assertOwner, findService, flagsOf, fmtGp, physicalItems, priceCp, quantityOf, perOf, hasContents, itemCopy, registerAction, notify, setServices, getServices } from "./core.js";
+import { charge, consumeBonus } from "./impression.js";
 import { creditOf, gainCredit, tableRow } from "./loans.js";
 import { deleteItems } from "./grant.js";
 
@@ -33,10 +34,11 @@ export async function rent({ serviceId, actorId, itemId }, user) {
     if (offer.stock < 1) fail("재고가 없습니다.");
     if (!offer.allowed) fail("신용이 부족합니다.");
     if (hasContents(npc, offer.item)) fail("내용물이 들어 있는 용기는 대여할 수 없습니다.");
-    await takeCp(actor, offer.feeCp);
+    const boosted = consumeBonus(state, actorId, npc.id, "upgrade");
+    const fee = await charge(state, actor, npc.id, boosted ? Math.round(offer.feeCp / 2) : offer.feeCp);
     const rental = {
       id: uid(), actorId, actorName: actor.name, npcId: npc.id, npcName: npc.name, serviceId, sourceId: itemId,
-      itemName: offer.item.name, qty: offer.qty, feeCp: offer.feeCp, startDay: state.day,
+      itemName: offer.item.name, qty: offer.qty, feeCp: fee.paidCp, startDay: state.day,
       dueDay: state.day + Math.max(1, Math.floor(num(service.config.days, 3))), status: "active",
       creditGain: num(service.config.creditGain)
     };
@@ -47,7 +49,7 @@ export async function rent({ serviceId, actorId, itemId }, user) {
     rental.pcItemId = created.id;
     await offer.item.update({ "system.quantity": offer.stock - offer.qty });
     state.rentals.push(rental);
-    await notify(actor, "아이템 대여", [`${actor.name} ← ${npc.name}: ${rental.itemName}`, `대여료 ${fmtGp(rental.feeCp)} · ${rental.dueDay}일차 시작 시 자동 반납`]);
+    await notify(actor, "아이템 대여", [`${actor.name} ← ${npc.name}: ${rental.itemName}`, `대여료 ${fee.free ? "무료" : fmtGp(rental.feeCp)}${boosted ? " (상위 보상으로 반값)" : ""} · ${rental.dueDay}일차 시작 시 자동 반납`]);
     return rental;
   });
 }

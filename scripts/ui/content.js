@@ -1,7 +1,7 @@
 // 템플릿 설정 탭: 서비스 템플릿, 신앙·축복·성물, 운세, 해로우 카드
 import { esc, uid, clone, getContent, request, typeLabel } from "../logic/core.js";
 import { TYPES, SERVICE_FIELDS, DEFAULT_CONFIGS, defaultTemplates } from "../data/defaults.js";
-import { defaultDeities, RELIC_GRADES } from "../data/deities.js";
+import { defaultDeities, RELIC_GRADES, ALIGN_LABEL, alignOf } from "../data/deities.js";
 import { defaultMessages, defaultFortuneEffects } from "../data/fortune.js";
 import { defaultCards, SUITS, DECKS } from "../data/harrow.js";
 import { opts, field, formFields, effectField, formDialog, confirmDialog } from "./base.js";
@@ -60,6 +60,7 @@ export function contentHtml(app) {
 async function editDeity(deity) {
   const html = `${field(["name", "신앙 이름", "text"], deity.name)}
     ${field(["aliases", "별칭 (PC의 신격 아이템 이름과 비교, 쉼표 구분)", "text"], (deity.aliases ?? []).join(", "))}
+    <div class="npcs-field"><label>성향 (선·악 신앙의 신앙도를 얻으면 카르마가 그쪽으로 이동)</label><select data-field="align">${Object.entries(ALIGN_LABEL).map(([k, v]) => `<option value="${k}" ${alignOf(deity) === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
     <p><small>"혹은"으로 나누면 그중 하나가 무작위로 부여됩니다. 쉼표는 함께 적용됩니다. 상태·상황·아이템을 앞에 붙이지 않으면 상태 보너스입니다.</small></p>
     <h3>축복</h3>${[0, 1, 2, 3, 4].map(i => effectField(`tier${i}`, deity.tiers[i] ?? "", `${i + 1}단계 축복`)).join("")}
     <h3>추가 효과</h3>${effectField("npcBonus", deity.npcBonus, "서비스 NPC의 신앙과 일치")}${effectField("pcBonus", deity.pcBonus, "받는 PC의 신앙과 일치")}
@@ -71,7 +72,7 @@ async function editDeity(deity) {
   // 비워 둔 상위 단계는 바로 아래 단계를 이어받습니다.
   for (let i = 0; i < 5; i++) tiers.push(d[`tier${i}`].trim() || tiers[i - 1]);
   const entry = {
-    ...deity, name: d.name.trim(), aliases: d.aliases.split(",").map(s => s.trim()).filter(Boolean), tiers,
+    ...deity, name: d.name.trim(), align: d.align, aliases: d.aliases.split(",").map(s => s.trim()).filter(Boolean), tiers,
     curses: [0, 1, 2, 3, 4].map(i => d[`curse${i}`].trim()), npcBonus: d.npcBonus.trim(), pcBonus: d.pcBonus.trim()
   };
   await upsert("deities", entry);

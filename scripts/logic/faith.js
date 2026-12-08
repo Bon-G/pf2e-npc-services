@@ -1,7 +1,8 @@
 import { ID, esc, num, list, rows, clamp, fail, getState, updateState, getConfig, getContent, getActor, getPC, assertOwner, findService, flagsOf, levelOf, toCp, fmtGp, takeCp, physicalItems, priceCp, quantityOf, registerAction, notify } from "./core.js";
+import { charge, consumeBonus } from "./impression.js";
 import { createEffect, applyInstant, deleteItems, moduleEffects, rollTexts, relicRules, ICONS } from "./grant.js";
 import { rollAlternative, resolveOps, mergeOps, invertOps, describeOps } from "./effects.js";
-import { RELIC_GRADES } from "../data/deities.js";
+import { RELIC_GRADES, alignSign } from "../data/deities.js";
 
 export const getDeity = id => getContent().deities.find(d => d.id === id);
 export const npcFaith = actor => actor?.getFlag(ID, "faith") ?? "";
@@ -20,40 +21,67 @@ export function pcFaith(actor) {
   return "";
 }
 
-/* ---------- 카르마 ---------- */
-export const karmaOf = (state, actorId, deityId) => state.karma[actorId]?.[deityId] ?? 0;
-export function addKarma(state, actorId, deityId, delta) {
-  const k = (state.karma[actorId] ??= {});
-  k[deityId] = clamp((k[deityId] ?? 0) + Math.round(delta), -1000, 1000);
-  return k[deityId];
+/* ---------- 신앙도(신앙별 점수)와 카르마(선악 축) ----------
+ * 신앙도: PC가 신앙마다 따로 갖는 점수(-1000~1000). 음수면 그 신앙의 저주가 걸릴 수 있습니다.
+ * 카르마: 선 신앙의 신앙도를 얻으면 선 쪽으로, 악 신앙이면 악 쪽으로 같은 만큼 이동하는 하나의 축(state.karma, 선=+).
+ *         PC에게 보이는 카르마는 자기 신앙이 선이면 축 값, 악이면 축 값의 부호를 뒤집은 값입니다(중립 신앙은 0). */
+export const devotionOf = (state, actorId, deityId) => state.devotion[actorId]?.[deityId] ?? 0;
+export function addDevotion(state, actorId, deityId, delta) {
+  const m = (state.devotion[actorId] ??= {});
+  const before = m[deityId] ?? 0;
+  const after = clamp(before + Math.round(delta), -1000, 1000);
+  m[deityId] = after;
+  const gain = Math.max(0, after) - Math.max(0, before); // 0 아래를 메우는 만큼은 '획득'으로 치지 않습니다.
+  const sign = alignSign(getDeity(deityId));
+  if (gain > 0 && sign) state.karma[actorId] = clamp((state.karma[actorId] ?? 0) + sign * gain, -1000, 1000);
+  return after;
 }
-function dailyKarma(state, actorId, deityId, delta, tag) {
-  const key = `karma-${tag}:${actorId}:${deityId}`;
+export const karmaAxis = (state, actorId) => state.karma[actorId] ?? 0;
+/** PC 자신의 신앙 기준 카르마. 신앙이 중립이거나 없으면 0 */
+export function karmaOf(state, actor) {
+  const sign = alignSign(getDeity(pcFaith(actor)));
+  return sign * karmaAxis(state, actor.id) || 0;
+}
+export async function spendKarma(state, actor, amount) {
+  const sign = alignSign(getDeity(pcFaith(actor)));
+  if (!sign) fail("중립이거나 신앙이 없는 캐릭터는 카르마를 쓸 수 없습니다.");
+  if (karmaOf(state, actor) < amount) fail(`카르마가 부족합니다. (필요: ${amount})`);
+  state.karma[actor.id] = karmaAxis(state, actor.id) - sign * amount;
+}
+function dailyDevotion(state, actorId, deityId, delta, tag) {
+  const key = `devotion-${tag}:${actorId}:${deityId}`;
   if (state.daily[key] === state.day || !delta) return;
   state.daily[key] = state.day;
-  addKarma(state, actorId, deityId, delta);
+  addDevotion(state, actorId, deityId, delta);
 }
-async function karmaAction({ actorId, deityId, delta, set, reason }) {
+async function devotionAction({ actorId, deityId, delta, set, reason, karma }) {
   const actor = getPC(actorId);
-  const deity = getDeity(deityId) ?? fail("신앙을 선택하세요.");
   return updateState(async state => {
-    const before = karmaOf(state, actorId, deityId);
+    if (karma !== undefined && karma !== null) {
+      const sign = alignSign(getDeity(pcFaith(actor))) || 1;
+      const before = karmaOf(state, actor);
+      state.karma[actorId] = clamp(sign * num(karma), -1000, 1000);
+      await notify(actor, "카르마", [`${actor.name}: ${before} → ${karmaOf(state, actor)}`, reason ?? ""]);
+      return karmaOf(state, actor);
+    }
+    const deity = getDeity(deityId) ?? fail("신앙을 선택하세요.");
+    const before = devotionOf(state, actorId, deityId);
     const target = set !== undefined && set !== null ? num(set) : before + num(delta);
-    const after = addKarma(state, actorId, deityId, target - before);
-    await notify(actor, `${deity.name}의 카르마`, [`${actor.name}: ${before} → ${after}`, reason ?? ""]);
+    const after = addDevotion(state, actorId, deityId, target - before);
+    await notify(actor, `${deity.name} 신앙도`, [`${actor.name}: ${before} → ${after}`, reason ?? ""]);
     return after;
   });
 }
 
 /* ---------- 축복 ---------- */
-export function upgradeChances(karma, cfg = getConfig()) {
+export function upgradeChances(points, cfg = getConfig()) {
   const unlock = list(cfg.upUnlock), chance = list(cfg.upChance);
-  const result = [0, 1, 2, 3].map(i => (karma > 0 && karma >= unlock[i] ? chance[i] * Math.min(1000, karma) / 1000 : 0));
+  const result = [0, 1, 2, 3].map(i => (points > 0 && points >= unlock[i] ? chance[i] * Math.min(1000, points) / 1000 : 0));
   const total = result.reduce((a, b) => a + b, 0);
   return total > 100 ? result.map(r => r * 100 / total) : result;
 }
-export function rollTier(karma, cfg = getConfig(), rng = Math.random) {
-  const chances = upgradeChances(karma, cfg);
+export function rollTier(points, cfg = getConfig(), rng = Math.random) {
+  const chances = upgradeChances(points, cfg);
   let roll = rng() * 100;
   for (let i = 3; i >= 0; i--) { if (roll < chances[i]) return i + 2; roll -= chances[i]; }
   return 1;
@@ -145,14 +173,16 @@ async function bless({ serviceId, actorId, deityId, mode, tier, itemId }, user) 
       if (!c.free) fail("무료 축복을 제공하지 않습니다.");
       const key = freeKey(cfg, actorId, npc.id);
       if (state.daily[key] === state.day) fail("오늘의 무료 축복은 이미 받았습니다.");
-      result = await grantBlessing(state, actor, deity, rollTier(karmaOf(state, actorId, deityId), cfg), { ...options, days: 1, source: `${npc.name}의 일일 축복` });
+      const up0 = consumeBonus(state, actorId, npc.id, "upgrade");
+      result = await grantBlessing(state, actor, deity, Math.min(5, rollTier(devotionOf(state, actorId, deityId), cfg) + (up0 ? 1 : 0)), { ...options, days: 1, source: `${npc.name}의 일일 축복` });
       state.daily[key] = state.day;
     } else if (mode === "paid") {
       const price = paidPrices(service).find(p => p.tier === Number(tier)) ?? fail("판매하지 않는 단계입니다.");
-      await takeCp(actor, price.cp);
-      result = await grantBlessing(state, actor, deity, price.tier, { ...options, source: `${npc.name}에게 ${fmtGp(price.cp)} 납부` });
+      await charge(state, actor, npc.id, price.cp);
+      const up1 = consumeBonus(state, actorId, npc.id, "upgrade");
+      result = await grantBlessing(state, actor, deity, Math.min(5, price.tier + (up1 ? 1 : 0)), { ...options, source: `${npc.name}에게 ${fmtGp(price.cp)} 납부` });
       relic = await maybeRelic(actor, deity, num(c.paidRelicChance), c);
-      dailyKarma(state, actorId, deityId, num(cfg.paidKarma), "paid");
+      dailyDevotion(state, actorId, deityId, num(cfg.paidKarma), "paid");
     } else if (mode === "offer") {
       if (!c.offering) fail("봉헌을 받지 않습니다.");
       const item = offeringCandidates(actor, deity).find(i => i.id === itemId) ?? fail("봉헌할 수 없는 아이템입니다.");
@@ -160,10 +190,11 @@ async function bless({ serviceId, actorId, deityId, mode, tier, itemId }, user) 
       const offered = item.name;
       if (quantityOf(item) > 1) await item.update({ "system.quantity": quantityOf(item) - 1 });
       else await deleteItems(actor, [item]);
-      const rolled = rollTier(karmaOf(state, actorId, deityId), cfg);
-      result = await grantBlessing(state, actor, deity, Math.max(reward.tier, rolled), { ...options, source: `'${offered}' 봉헌` });
+      const rolled = rollTier(devotionOf(state, actorId, deityId), cfg);
+      const up2 = consumeBonus(state, actorId, npc.id, "upgrade");
+      result = await grantBlessing(state, actor, deity, Math.min(5, Math.max(reward.tier, rolled) + (up2 ? 1 : 0)), { ...options, source: `'${offered}' 봉헌` });
       relic = await maybeRelic(actor, deity, reward.relicChance, c);
-      dailyKarma(state, actorId, deityId, num(cfg.offerKarma), "offer");
+      dailyDevotion(state, actorId, deityId, num(cfg.offerKarma), "offer");
     } else fail("알 수 없는 요청입니다.");
     await notify(actor, `${deity.name}의 축복`, [`${actor.name}: ${result.tier}단계`, result.text, relic ? `성물을 받았습니다: ${relic}` : ""]);
     return { ...result, relic };
@@ -184,11 +215,11 @@ async function extend({ serviceId, actorId, effectId, days }, user) {
 }
 
 /* ---------- 저주 ---------- */
-export function curseTier(karma, cfg = getConfig()) {
-  if (karma >= 0) return 0;
+export function curseTier(points, cfg = getConfig()) {
+  if (points >= 0) return 0;
   const starts = list(cfg.curseTiers);
   let tier = 0;
-  starts.slice(0, 5).forEach((s, i) => { if (-karma >= s) tier = i + 1; });
+  starts.slice(0, 5).forEach((s, i) => { if (-points >= s) tier = i + 1; });
   return tier;
 }
 export function curseOps(deity, tier, level) {
@@ -250,19 +281,21 @@ async function uncurse({ serviceId, actorId, itemId }, user) {
   return updateState(async state => {
     const terms = uncurseTerms(service, actor, item, state);
     if (terms.waiting) fail("오늘은 이미 시도했습니다. 다음 날 다시 시도하세요.");
-    await takeCp(actor, terms.costCp);
+    await charge(state, actor, service.npcId, terms.costCp);
     const key = `${service.npcId}:${actor.id}:${item.id}`;
-    const success = Math.random() * 100 < terms.chance;
+    const boosted = consumeBonus(state, actor.id, service.npcId, "upgrade");
+    const chance = Math.min(100, terms.chance + (boosted ? 25 : 0));
+    const success = Math.random() * 100 < chance;
     const name = item.name;
     if (success) { await deleteItems(actor, [item]); delete state.uncurse[key]; }
     else state.uncurse[key] = { paid: true, lastDay: state.day };
-    await notify(actor, success ? "해주 성공" : "해주 실패", [`${actor.name}: ${name}`, `성공률 ${terms.chance}%${terms.costCp ? ` · 비용 ${fmtGp(terms.costCp)}` : " · 추가 비용 없음"}`, success ? "" : "다음 날 추가 비용 없이 다시 시도할 수 있습니다."]);
-    return { success, chance: terms.chance, name };
+    await notify(actor, success ? "해주 성공" : "해주 실패", [`${actor.name}: ${name}`, `성공률 ${chance}%${boosted ? " (상위 보상 +25%)" : ""}${terms.costCp ? ` · 비용 ${fmtGp(terms.costCp)}` : " · 추가 비용 없음"}`, success ? "" : "다음 날 추가 비용 없이 다시 시도할 수 있습니다."]);
+    return { success, chance, name };
   });
 }
 
 export function registerFaithActions() {
-  registerAction("faith.karma", karmaAction, { gm: true });
+  registerAction("faith.devotion", devotionAction, { gm: true });
   registerAction("faith.bless", bless);
   registerAction("faith.extend", extend);
   registerAction("faith.uncurse", uncurse);

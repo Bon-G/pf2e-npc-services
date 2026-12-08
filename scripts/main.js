@@ -2,54 +2,59 @@ import { ID, flagsOf, servicesFor, registerSettings, initSocket, onBroadcast, cl
 import { registerLoanActions } from "./logic/loans.js";
 import { registerRentalActions } from "./logic/rentals.js";
 import { registerFaithActions } from "./logic/faith.js";
+import { registerTalkActions } from "./logic/talk-actions.js";
+import { registerMageActions } from "./logic/mage.js";
+import { registerAdventurerActions } from "./logic/adventurer.js";
+import { registerPriestActions, registerPriestHooks } from "./logic/priest.js";
+import { registerMerchantActions } from "./logic/merchant.js";
+import { registerDevoteeActions } from "./logic/devotee.js";
 import { registerReadingActions } from "./logic/readings.js";
 import { registerAdminActions, advanceDay } from "./logic/admin.js";
 
 let ui_ = null;
 const loadUi = async () => (ui_ ??= {
   ...(await import("./ui/base.js")), ...(await import("./ui/manager.js")),
-  ...(await import("./ui/service.js")), ...(await import("./ui/popup.js")), ...(await import("./ui/config-forms.js"))
+  ...(await import("./ui/service.js")), ...(await import("./ui/popup.js")), ...(await import("./ui/config-forms.js")),
+  ...(await import("./ui/dialogue.js")), ...(await import("./ui/eavesdrop.js")), ...(await import("./ui/talk-icon.js"))
 });
 
 Hooks.once("init", () => {
-  registerSettings(() => { ui_?.refreshApps(); });
+  registerSettings(() => { ui_?.refreshApps(); ui_?.syncAllTalkIcons(); });
+  game.settings.register(ID, "autoRead", {
+    name: "대화 지문 자동 읽기 (TTS)", hint: "NPC와 대화할 때 나오는 모든 지문을 소리 내어 읽습니다. 대화창 메뉴에서도 바꿀 수 있습니다.",
+    scope: "client", config: true, type: Boolean, default: false
+  });
   registerLoanActions();
   registerRentalActions();
   registerFaithActions();
+  registerTalkActions();
+  registerMageActions();
+  registerAdventurerActions();
+  registerMerchantActions();
+  registerDevoteeActions();
+  registerPriestActions();
+  registerPriestHooks();
   registerReadingActions();
   registerAdminActions();
 });
 
-/* ---------- NPC 더블클릭 ---------- */
-const serviceNpcId = token => {
-  const id = token?.document?.actorId;
-  return id && game.actors.get(id)?.type === "npc" && servicesFor(id).length ? id : null;
-};
-
-function patchTokens() {
-  const proto = CONFIG.Token.objectClass.prototype;
-  const canView = proto._canView, doubleClick = proto._onClickLeft2;
-  // 권한이 없는 플레이어도 서비스 NPC는 더블클릭할 수 있어야 합니다.
-  proto._canView = function (user, event) {
-    return serviceNpcId(this) ? true : canView.call(this, user, event);
-  };
-  proto._onClickLeft2 = function (event) {
-    const npcId = serviceNpcId(this);
-    if (!npcId) return doubleClick.call(this, event);
-    const wantsSheet = game.user.isGM && game.settings.get(ID, "config")?.gmSheetShift !== false && event?.shiftKey;
-    if (wantsSheet) return doubleClick.call(this, event);
-    loadUi().then(u => u.interact(game.actors.get(npcId))).catch(err => ui.notifications.warn(err.message));
-  };
-}
-Hooks.once("setup", patchTokens);
+/* ---------- 말걸기 아이콘 ---------- */
+// NPC 토큰의 기본 더블클릭(시트 열기)은 건드리지 않고, 토큰 위 아이콘을 더블클릭해야 대화가 시작됩니다.
+Hooks.on("refreshToken", token => ui_?.syncTalkIcon(token));
+Hooks.on("destroyToken", token => ui_?.removeTalkIcon(token));
+Hooks.on("canvasReady", () => { ui_?.syncAllTalkIcons(); ui_?.syncAllBubbles(); });
+Hooks.on("updateToken", (doc, changes) => ui_?.onTokenMoved(doc, changes));
 
 Hooks.once("ready", async () => {
   if (game.system.id !== "pf2e") return ui.notifications.error("PF2e NPC Services는 pf2e 시스템 전용입니다.");
   const u = await loadUi();
   initSocket();
   for (const [type, fn] of Object.entries(u.readingListeners)) onBroadcast(type, fn);
+  u.registerEavesdrop();
   game.modules.get(ID).api = { openManager: u.openManager, openServices: u.openServiceWindow, advanceDay: days => advanceDay({ days }) };
   ui.actors?.render();
+  u.syncAllTalkIcons();
+  u.startTacticsMarks();
 });
 
 /* ---------- 액터 탭 ---------- */
@@ -81,14 +86,14 @@ Hooks.on("getActorContextOptions", (app, options) => {
   };
   options.push(
     entry("NPC 서비스 부여", "fa-handshake", (u, npc) => u.createServiceFlow(npc.id)),
-    entry("신앙·카르마", "fa-hands-praying", (u, npc) => u.faithDialog(npc))
+    entry("NPC 설정 (신앙·성격·직업)", "fa-hands-praying", (u, npc) => u.faithDialog(npc))
   );
 });
 
 const sheetButton = actor => (game.user.isGM && actor?.type === "npc" ? async () => (await loadUi()).faithDialog(actor) : null);
 Hooks.on("getActorSheetHeaderButtons", (sheet, buttons) => {
   const click = sheetButton(sheet.actor);
-  if (click) buttons.unshift({ label: "신앙", class: "npcs-faith", icon: "fas fa-hands-praying", onclick: click });
+  if (click) buttons.unshift({ label: "NPC 설정", class: "npcs-faith", icon: "fas fa-hands-praying", onclick: click });
 });
 
 /* ---------- 보호: 연체 페널티·저주·담보·대여품 ---------- */
@@ -97,7 +102,7 @@ const guarded = item => { const f = flagsOf(item); return item.parent?.documentN
 Hooks.on("preDeleteItem", item => {
   if (game.user.isGM || !guarded(item)) return;
   const f = flagsOf(item);
-  if (f.kind !== "loan") ui.notifications.warn(f.rental ? "대여품은 서비스 창에서 반납해야 합니다." : f.collateral ? "담보로 잡힌 아이템입니다." : "저주는 해주를 받아야 사라집니다.");
+  if (f.kind !== "loan") ui.notifications.warn(f.kind === "contract" ? "계약서는 대출을 모두 갚아야 사라집니다." : f.rental ? "대여품은 서비스 창에서 반납해야 합니다." : f.collateral ? "담보로 잡힌 아이템입니다." : "저주는 해주를 받아야 사라집니다.");
   return false;
 });
 

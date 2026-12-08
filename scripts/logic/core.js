@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS, defaultTemplates, TYPES } from "../data/defaults.js";
-import { defaultDeities } from "../data/deities.js";
+import { defaultDeities, alignSign } from "../data/deities.js";
 import { defaultMessages, defaultFortuneEffects } from "../data/fortune.js";
 import { defaultCards } from "../data/harrow.js";
 
@@ -14,7 +14,23 @@ export const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 export const fail = msg => { throw new Error(msg); };
 
 /* ---------- 월드 저장소 ---------- */
-const emptyState = () => ({ day: 1, loans: [], rentals: [], karma: {}, credit: {}, daily: {}, uncurse: {} });
+const emptyState = () => ({
+  day: 1, loans: [], rentals: [], devotion: {}, karma: {}, credit: {}, daily: {}, uncurse: {}, known: {},
+  impression: {}, talked: {}, events: {}, errands: [], bonus: {}
+});
+/** 1.1 이하의 월드: 신앙별 카르마를 신앙도로 옮기고, 선악 카르마는 그 양수분으로 다시 계산합니다. */
+function normalizeState(raw) {
+  const s = { ...emptyState(), ...raw };
+  const old = raw.karma ?? {};
+  if (raw.devotion === undefined && Object.values(old).some(v => v && typeof v === "object")) {
+    const deities = getContent().deities;
+    s.devotion = old;
+    s.karma = {};
+    for (const [actorId, map] of Object.entries(old))
+      s.karma[actorId] = clamp(Object.entries(map).reduce((sum, [id, v]) => sum + alignSign(deities.find(d => d.id === id)) * Math.max(0, v), 0), -1000, 1000);
+  }
+  return s;
+}
 const defaultContent = () => ({
   deities: defaultDeities(), messages: defaultMessages(), fortuneEffects: defaultFortuneEffects(),
   cards: defaultCards(), templates: defaultTemplates()
@@ -31,11 +47,17 @@ export function registerSettings(onChange) {
 const read = key => clone(game.settings.get(ID, key) ?? {});
 export const getConfig = () => ({ ...DEFAULT_SETTINGS, ...read("config") });
 export const setConfig = v => game.settings.set(ID, "config", clone(v));
-export const getContent = () => ({ ...defaultContent(), ...read("content") });
+export function getContent() {
+  const content = { ...defaultContent(), ...read("content") };
+  // 새 버전에서 추가된 기본 템플릿(마법사 등)이 이미 저장된 월드에도 보이도록 합니다.
+  const have = new Set(content.templates.map(t => t.id));
+  content.templates = [...content.templates, ...defaultTemplates().filter(t => !have.has(t.id))];
+  return content;
+}
 export const setContent = v => game.settings.set(ID, "content", clone(v));
 export const getServices = () => read("services").list ?? [];
 export const setServices = v => game.settings.set(ID, "services", { list: clone(v) });
-export const getState = () => ({ ...emptyState(), ...read("state") });
+export const getState = () => normalizeState(read("state"));
 export const setState = v => game.settings.set(ID, "state", clone(v));
 export async function updateState(fn) { const s = getState(); const r = await fn(s); await setState(s); return r; }
 export const today = () => getState().day;
@@ -168,3 +190,19 @@ export async function notify(actor, title, lines, { isPublic = false } = {}) {
   if (!isPublic) data.whisper = [...new Set([...gmIds(), ...(actor ? ownerIds(actor) : [])])];
   await ChatMessage.create(data);
 }
+
+/* ---------- 요일 (골라리온) ---------- */
+export const WEEKDAYS = ["문데이", "토일데이", "윌데이", "오스데이", "파이어데이", "스타데이", "선데이"];
+/** 오늘의 요일 번호(0=문데이 … 6=선데이). PF2e 월드 시계가 있으면 그 날짜를, 없으면 모듈의 일수를 따릅니다. */
+export function weekdayIndex() {
+  const w = Number(globalThis.game?.pf2e?.worldClock?.worldTime?.weekday);
+  if (w >= 1 && w <= 7) return w - 1;
+  const day = Number(getState().day) || 1;
+  return (((day - 1) % 7) + 7) % 7;
+}
+/** NPC가 등장하는 요일 목록. 설정이 없으면 전부입니다. */
+export const npcDays = npc => {
+  const d = npc?.getFlag?.(ID, "days");
+  return Array.isArray(d) ? d.map(Number) : [0, 1, 2, 3, 4, 5, 6];
+};
+export const npcPresentToday = npc => npcDays(npc).includes(weekdayIndex());

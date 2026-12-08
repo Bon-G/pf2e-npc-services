@@ -216,3 +216,14 @@ export function defaultDeities() {
     }))
   }));
 }
+
+// 신앙의 도덕 성향(선/중립/악). 월드에서 GM이 신앙마다 바꿀 수 있고, 지정이 없으면 이 표를 씁니다.
+export const DEFAULT_ALIGN = {
+  abadar: "neutral", asmodeus: "evil", calistria: "neutral", cayden: "good", desna: "good", erastil: "good", gorum: "neutral",
+  gozreh: "neutral", iomedae: "good", irori: "neutral", lamashtu: "evil", nethys: "neutral", norgorber: "evil", pharasma: "neutral",
+  rovagug: "evil", sarenrae: "good", shelyn: "good", torag: "good", urgathoa: "evil", zonkuthon: "evil"
+};
+export const ALIGN_LABEL = { good: "선", neutral: "중립", evil: "악" };
+export const alignOf = deity => deity?.align ?? DEFAULT_ALIGN[deity?.id] ?? "neutral";
+/** 선 +1, 악 -1, 중립·없음 0 */
+export const alignSign = deity => ({ good: 1, evil: -1 }[alignOf(deity)] ?? 0);

@@ -1,5 +1,6 @@
 // 운세와 해로우 카드: 모두의 화면에 같은 팝업을 띄우고, 대상 PC의 소유자만 진행합니다.
-import { uid, num, fail, getState, updateState, getConfig, getContent, getActor, getPC, assertOwner, isOwner, findService, flagsOf, levelOf, toCp, fmtGp, takeCp, registerAction, notify, broadcast, ownerIds, gmIds } from "./core.js";
+import { charge, consumeBonus } from "./impression.js";
+import { uid, num, fail, getState, updateState, getConfig, getContent, getActor, getPC, assertOwner, isOwner, findService, flagsOf, levelOf, toCp, fmtGp, registerAction, notify, broadcast, ownerIds, gmIds } from "./core.js";
 import { createEffect, applyInstant, deleteItems, moduleEffects, rollTexts, ICONS } from "./grant.js";
 import { describeOps } from "./effects.js";
 
@@ -82,8 +83,9 @@ async function revealFortune({ sid, change }, user) {
     const stored = state.daily[key]?.day === state.day ? state.daily[key] : null;
     if (stored && !change) return stored;
     if (change && !stored) fail("먼저 운세를 확인하세요.");
-    await takeCp(actor, toCp(change ? service.config.changePrice : service.config.price));
-    const fresh = await rollFortune(state, actor, service);
+    await charge(state, actor, service.npcId, toCp(change ? service.config.changePrice : service.config.price));
+    const boosted = consumeBonus(state, actor.id, service.npcId, "upgrade");
+    const fresh = await rollFortune(state, actor, boosted ? { ...service, config: { ...service.config, effectChance: 100 } } : service);
     state.daily[key] = fresh;
     await notify(actor, change ? "운세 변경" : "오늘의 운세", [`${actor.name} · ${session.npcName}`, fresh.message, fresh.effect ? `${fresh.effect.name}: ${fresh.effect.text}` : ""]);
     return fresh;
@@ -105,7 +107,7 @@ async function revealHarrow({ sid }, user) {
     const count = Number(c.draw) === 3 ? 3 : 1;
     const deck = [...deckFor(c)];
     if (deck.length < count) fail("사용할 수 있는 카드가 부족합니다. 덱 설정을 확인하세요.");
-    await takeCp(actor, toCp(c.price));
+    await charge(state, actor, service.npcId, toCp(c.price));
     const drawn = Array.from({ length: count }, () => deck.splice(Math.floor(Math.random() * deck.length), 1)[0]);
     const active = count === 1 || c.applyAll ? drawn : [drawn[1]];
     const ops = rollTexts(active.map(card => card.effect), levelOf(actor));

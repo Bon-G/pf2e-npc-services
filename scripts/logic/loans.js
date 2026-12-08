@@ -1,4 +1,4 @@
-import { ID, uid, num, rows, clamp, fail, getState, updateState, getActor, getPC, assertOwner, findService, flagsOf, toCp, fmtGp, giveCp, takeCp, physicalItems, priceCp, quantityOf, hasContents, itemCopy, registerAction, notify } from "./core.js";
+import { ID, esc, uid, num, rows, clamp, fail, getState, updateState, getActor, getPC, assertOwner, findService, flagsOf, toCp, fmtGp, giveCp, takeCp, physicalItems, priceCp, quantityOf, hasContents, itemCopy, registerAction, notify } from "./core.js";
 import { LOAN_KINDS } from "../data/defaults.js";
 import { createEffect, deleteItems, rollTexts, ICONS } from "./grant.js";
 
@@ -72,15 +72,35 @@ export async function borrow({ serviceId, actorId, kind, amountGp, itemId }, use
     if (item) await item.update({ [`flags.${ID}.collateral`]: loan.id });
     await giveCp(actor, amount);
     state.loans.push(loan);
+    await createContract(actor, npc, loan, state.day);
     await notify(actor, `${LOAN_KINDS[kind]} 실행`, [`${actor.name} ← ${npc.name}: ${fmtGp(amount)}`, `상환액 ${fmtGp(loan.dueCp)} · ${loan.dueDay}일차까지`, item ? `담보: ${item.name}` : ""]);
     return loan;
   });
 }
 
+/** 대출을 받으면 장착 해제·수정·삭제가 안 되는 '계약서'가 강제로 인베스트됩니다. 완납(또는 GM 탕감) 때 사라집니다. */
+export async function createContract(actor, npc, loan, day) {
+  const kind = LOAN_KINDS[loan.kind] ?? "대출";
+  const html = [
+    `채무자 ${actor.name}은(는) 채권자 ${npc.name}에게 ${fmtGp(loan.principalCp)}에 해당하는 금액을 대출하였다.`,
+    `(${day}일차)`,
+    `${kind} · 상환액 ${fmtGp(loan.dueCp)} · ${loan.dueDay}일차까지${loan.itemName ? ` · 담보: ${loan.itemName}` : ""}`
+  ].map((t, i) => (i === 2 ? `<p><small>${esc(t)}</small></p>` : `<p>${esc(t)}</p>`)).join("");
+  const [item] = await actor.createEmbeddedDocuments("Item", [{
+    name: "계약서", type: "equipment", img: "icons/svg/scroll.svg",
+    system: {
+      description: { value: html }, level: { value: 0 }, price: { value: { gp: 0 } }, quantity: 1, bulk: { value: 0 },
+      usage: { value: "worn" }, equipped: { carryType: "worn", invested: true }, traits: { value: ["invested"], rarity: "common" }, rules: []
+    },
+    flags: { [ID]: { kind: "contract", loanId: loan.id, locked: true } }
+  }]);
+  return item;
+}
+
 async function releaseLoan(loan) {
   const actor = game.actors.get(loan.actorId);
   if (!actor) return;
-  await deleteItems(actor, actor.items.filter(i => flagsOf(i).kind === "loan" && flagsOf(i).loanId === loan.id));
+  await deleteItems(actor, actor.items.filter(i => ["loan", "contract"].includes(flagsOf(i).kind) && flagsOf(i).loanId === loan.id));
   const item = loan.itemId && actor.items.get(loan.itemId);
   if (item && flagsOf(item).collateral === loan.id) await item.unsetFlag(ID, "collateral");
 }

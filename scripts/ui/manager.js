@@ -2,14 +2,15 @@ import { ID, esc, num, getServices, getState, getConfig, getContent, request, ty
 import { TYPES, SETTING_FIELDS, DEFAULT_SETTINGS, LOAN_KINDS } from "../data/defaults.js";
 import { UNSETTLED, STATUS } from "../logic/loans.js";
 import { RENTAL_STATUS } from "../logic/rentals.js";
-import { getDeity, curseTier, karmaOf } from "../logic/faith.js";
+import { impressionLabel } from "../logic/impression.js";
+import { getDeity, curseTier, devotionOf, karmaOf, karmaAxis } from "../logic/faith.js";
 import { exportData, validateImport } from "../logic/admin.js";
 import { NpcsApp, opts, formFields, readForm, formDialog, confirmDialog } from "./base.js";
 import { createServiceFlow, editService, copyServiceFlow, deityOptions } from "./config-forms.js";
 import { contentHtml, contentHandlers } from "./content.js";
 import { openServiceWindow } from "./service.js";
 
-const TABS = { list: "서비스 목록", templates: "템플릿 설정", records: "대출·대여 기록", karma: "카르마·신용", settings: "설정" };
+const TABS = { list: "서비스 목록", templates: "템플릿 설정", records: "대출·대여 기록", karma: "신앙도·카르마·신용", settings: "설정" };
 
 function summary(s) {
   const c = s.config;
@@ -90,10 +91,12 @@ export class ManagerApp extends NpcsApp {
       ...Object.entries(credit.npc ?? {}).map(([k, v]) => ["npc", k, game.actors.get(k)?.name ?? "삭제된 NPC", v])
     ];
     return `<div class="npcs-bar"><label>캐릭터</label><select data-change="karmaActor">${opts(Object.fromEntries(pcs.map(a => [a.id, a.name])), actor.id)}</select></div>
-      <h3>카르마 (-1000 ~ 1000)</h3><div class="npcs-grid">${getContent().deities.map(d => {
-        const k = karmaOf(state, actor.id, d.id), t = curseTier(k);
+      <h3>카르마</h3><div class="npcs-grid"><label>${esc(actor.name)}의 카르마 <small>(자기 신앙 기준, 선악 축 ${karmaAxis(state, actor.id)})</small><input type="number" min="-1000" max="1000" value="${karmaOf(state, actor)}" data-change="setKarmaValue"></label></div>
+      <h3>신앙도 (-1000 ~ 1000, 음수면 저주 위험)</h3><div class="npcs-grid">${getContent().deities.map(d => {
+        const k = devotionOf(state, actor.id, d.id), t = curseTier(k);
         return `<label class="${k < 0 ? "negative" : k > 0 ? "positive" : ""}">${esc(d.name)}${t ? ` <small>저주 ${t}단계 위험</small>` : ""}<input type="number" min="-1000" max="1000" value="${k}" data-change="setKarma" data-id="${esc(d.id)}"></label>`;
       }).join("")}</div>
+      <h3>인상도 (-100 ~ 100)</h3>${Object.entries(state.impression[actor.id] ?? {}).map(([npcId, v]) => `<div class="npcs-card"><div>${esc(game.actors.get(npcId)?.name ?? "삭제된 NPC")} <small>${esc(impressionLabel(v))}</small></div><input type="number" class="npcs-short" min="-100" max="100" value="${v}" data-change="setImpression" data-id="${esc(npcId)}"></div>`).join("") || '<p class="npcs-empty">아직 인상도 기록이 없습니다. 대화하거나 서비스를 이용하면 생깁니다.</p>'}
       <h3>신용</h3>${creditRows.map(([kind, key, label, v]) => `<div class="npcs-card"><div>${esc(label)}</div><input type="number" class="npcs-short" value="${v}" data-change="setCredit" data-kind="${kind}" data-id="${esc(key)}"></div>`).join("") || '<p class="npcs-empty">아직 신용 기록이 없습니다. 대출·대여를 이용하면 생깁니다.</p>'}
       <div class="npcs-bar"><button type="button" data-act="addCredit">신용 직접 지정</button></div>`;
   }
@@ -154,7 +157,9 @@ export class ManagerApp extends NpcsApp {
       rentalReturn: el => request("rental.return", { rentalId: el.dataset.id }),
       rentalDelete: el => request("rental.delete", { rentalId: el.dataset.id }),
       karmaActor(el) { this.karmaActor = el.value; this.render(); },
-      setKarma(el) { return request("faith.karma", { actorId: this.karmaActor, deityId: el.dataset.id, set: num(el.value), reason: "GM 조정" }); },
+      setKarma(el) { return request("faith.devotion", { actorId: this.karmaActor, deityId: el.dataset.id, set: num(el.value), reason: "GM 조정" }); },
+      setImpression(el) { return request("talk.impression", { actorId: this.karmaActor, npcId: el.dataset.id, value: num(el.value) }); },
+      setKarmaValue(el) { return request("faith.devotion", { actorId: this.karmaActor, karma: num(el.value), reason: "GM 조정" }); },
       setCredit(el) { return request("admin.credit", { actorId: this.karmaActor, kind: el.dataset.kind, key: el.dataset.id, value: num(el.value) }); },
       async addCredit() {
         const npcs = game.actors.filter(a => a.type === "npc");
