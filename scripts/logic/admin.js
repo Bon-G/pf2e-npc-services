@@ -1,7 +1,7 @@
 // 하루 보내기, 서비스·템플릿 관리, 내보내기/가져오기
 import { ID, uid, clone, num, fail, getState, setState, updateState, getConfig, setConfig, getContent, setContent, getServices, setServices, getActor, flagsOf, playerCharacters, registerAction, notify, typeLabel, list } from "./core.js";
 import { TYPES, DEFAULT_CONFIGS } from "../data/defaults.js";
-import { defaultLoan } from "./loans.js";
+import { defaultLoan, restoreWaived } from "./loans.js";
 import { giveBack } from "./rentals.js";
 import { getDeity, curseTier, applyCurse } from "./faith.js";
 import { deleteItems } from "./grant.js";
@@ -25,6 +25,7 @@ export async function advanceDay({ days = 1 } = {}) {
         events.push({ actor, text: `${actor.name}: 효과 종료 - ${names}` });
       });
     }
+    await attempt("아바다르 가호 해제", () => restoreWaived(state));
     for (const loan of state.loans.filter(l => l.status === "active" && state.day > l.dueDay))
       await attempt(`${loan.actorName} 대출`, async () => { const r = await defaultLoan(state, loan); if (r) events.push(r); });
     for (const rental of state.rentals.filter(r => r.status === "active" && state.day >= r.dueDay))

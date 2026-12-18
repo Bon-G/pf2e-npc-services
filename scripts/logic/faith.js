@@ -2,7 +2,7 @@ import { ID, esc, num, list, rows, clamp, fail, getState, updateState, getConfig
 import { charge, consumeBonus } from "./impression.js";
 import { createEffect, applyInstant, deleteItems, moduleEffects, rollTexts, relicRules, ICONS } from "./grant.js";
 import { rollAlternative, resolveOps, mergeOps, invertOps, describeOps } from "./effects.js";
-import { RELIC_GRADES, alignSign } from "../data/deities.js";
+import { RELIC_GRADES } from "../data/deities.js";
 
 export const getDeity = id => getContent().deities.find(d => d.id === id);
 export const npcFaith = actor => actor?.getFlag(ID, "faith") ?? "";
@@ -21,32 +21,15 @@ export function pcFaith(actor) {
   return "";
 }
 
-/* ---------- 신앙도(신앙별 점수)와 카르마(선악 축) ----------
- * 신앙도: PC가 신앙마다 따로 갖는 점수(-1000~1000). 음수면 그 신앙의 저주가 걸릴 수 있습니다.
- * 카르마: 선 신앙의 신앙도를 얻으면 선 쪽으로, 악 신앙이면 악 쪽으로 같은 만큼 이동하는 하나의 축(state.karma, 선=+).
- *         PC에게 보이는 카르마는 자기 신앙이 선이면 축 값, 악이면 축 값의 부호를 뒤집은 값입니다(중립 신앙은 0). */
+/* ---------- 신앙도(신앙별 점수) ----------
+ * 신앙도: PC가 신앙마다 따로 갖는 점수(-1000~1000). 음수면 그 신앙의 저주가 걸릴 수 있습니다. */
 export const devotionOf = (state, actorId, deityId) => state.devotion[actorId]?.[deityId] ?? 0;
 export function addDevotion(state, actorId, deityId, delta) {
   const m = (state.devotion[actorId] ??= {});
   const before = m[deityId] ?? 0;
   const after = clamp(before + Math.round(delta), -1000, 1000);
   m[deityId] = after;
-  const gain = Math.max(0, after) - Math.max(0, before); // 0 아래를 메우는 만큼은 '획득'으로 치지 않습니다.
-  const sign = alignSign(getDeity(deityId));
-  if (gain > 0 && sign) state.karma[actorId] = clamp((state.karma[actorId] ?? 0) + sign * gain, -1000, 1000);
   return after;
-}
-export const karmaAxis = (state, actorId) => state.karma[actorId] ?? 0;
-/** PC 자신의 신앙 기준 카르마. 신앙이 중립이거나 없으면 0 */
-export function karmaOf(state, actor) {
-  const sign = alignSign(getDeity(pcFaith(actor)));
-  return sign * karmaAxis(state, actor.id) || 0;
-}
-export async function spendKarma(state, actor, amount) {
-  const sign = alignSign(getDeity(pcFaith(actor)));
-  if (!sign) fail("중립이거나 신앙이 없는 캐릭터는 카르마를 쓸 수 없습니다.");
-  if (karmaOf(state, actor) < amount) fail(`카르마가 부족합니다. (필요: ${amount})`);
-  state.karma[actor.id] = karmaAxis(state, actor.id) - sign * amount;
 }
 function dailyDevotion(state, actorId, deityId, delta, tag) {
   const key = `devotion-${tag}:${actorId}:${deityId}`;
@@ -54,16 +37,9 @@ function dailyDevotion(state, actorId, deityId, delta, tag) {
   state.daily[key] = state.day;
   addDevotion(state, actorId, deityId, delta);
 }
-async function devotionAction({ actorId, deityId, delta, set, reason, karma }) {
+async function devotionAction({ actorId, deityId, delta, set, reason }) {
   const actor = getPC(actorId);
   return updateState(async state => {
-    if (karma !== undefined && karma !== null) {
-      const sign = alignSign(getDeity(pcFaith(actor))) || 1;
-      const before = karmaOf(state, actor);
-      state.karma[actorId] = clamp(sign * num(karma), -1000, 1000);
-      await notify(actor, "카르마", [`${actor.name}: ${before} → ${karmaOf(state, actor)}`, reason ?? ""]);
-      return karmaOf(state, actor);
-    }
     const deity = getDeity(deityId) ?? fail("신앙을 선택하세요.");
     const before = devotionOf(state, actorId, deityId);
     const target = set !== undefined && set !== null ? num(set) : before + num(delta);
@@ -76,9 +52,17 @@ async function devotionAction({ actorId, deityId, delta, set, reason, karma }) {
 /* ---------- 축복 ---------- */
 export function upgradeChances(points, cfg = getConfig()) {
   const unlock = list(cfg.upUnlock), chance = list(cfg.upChance);
-  const result = [0, 1, 2, 3].map(i => (points > 0 && points >= unlock[i] ? chance[i] * Math.min(1000, points) / 1000 : 0));
-  const total = result.reduce((a, b) => a + b, 0);
-  return total > 100 ? result.map(r => r * 100 / total) : result;
+  // 해금된 단계만 나올 수 있고, 신앙도가 높을수록 상위 단계 확률이 조금씩 오릅니다.
+  const result = [0, 1, 2, 3].map(i => (points > 0 && points >= unlock[i] ? Math.max(0, num(chance[i])) * Math.min(1000, points) / 1000 : 0));
+  // 어떤 신앙도에서도 1단계가 가장 잘 나오도록, 상위 단계 확률 합을 줄여 1단계 확률이 다른 어느 단계보다 크게 맞춥니다.
+  const total = result.reduce((a, b) => a + b, 0), top = Math.max(0, ...result);
+  const s = total > 0 ? Math.min(1, 95 / (top + total)) : 1;
+  return result.map(r => r * s);
+}
+/** 1~5단계 전체 확률(%) */
+export function tierChances(points, cfg = getConfig()) {
+  const up = upgradeChances(points, cfg);
+  return [100 - up.reduce((a, b) => a + b, 0), ...up];
 }
 export function rollTier(points, cfg = getConfig(), rng = Math.random) {
   const chances = upgradeChances(points, cfg);
@@ -100,10 +84,15 @@ export async function grantBlessing(state, actor, deity, tier, { npcDeityId = ""
     const others = current.filter(i => !same.includes(i)).sort((a, b) => num(flagsOf(a).order) - num(flagsOf(b).order));
     const overflow = others.slice(0, Math.max(0, others.length - Math.max(1, num(cfg.maxBlessings, 1)) + 1));
     await deleteItems(actor, [...same, ...overflow]);
+    // 토라그 4단계(상급)·5단계(최상급): 행동 제작기 모듈이 켜져 있을 때 대장장이 강화에 영향을 줍니다. 두 단계의 효과는 서로 다릅니다.
+    const forgeBless = deity.id === "torag" && globalThis.game?.modules?.get("pf2e-action-forge")?.active
+      ? (tier === 4 ? { first: 5, protect: true } : tier >= 5 ? { transcend: true } : null) : null;
+    // 아바다르 4단계: 오늘 첫 대출·대여의 신용 등급을 최대 2단계 높게 취급 / 5단계: 체결한 계약 하나의 페널티와 인베스트를 당일 무효
+    const abadarBless = deity.id === "abadar" ? (tier === 4 ? { gradeUp: 2 } : tier >= 5 ? { waive: true } : null) : null;
     effect = await createEffect(actor, {
       name: `축복: ${deity.name} (${tier}단계)`, img: ICONS.blessing, ops,
-      lines: [source, npcMatch ? "서비스 제공자의 신앙 일치 추가 효과" : "", own ? "자신의 신앙 일치 추가 효과" : ""],
-      flags: { kind: "blessing", deityId: deity.id, tier, expiresDay: state.day + Math.max(1, days), order: Date.now() }
+      lines: [source, npcMatch ? "서비스 제공자의 신앙 일치 추가 효과" : "", own ? "자신의 신앙 일치 추가 효과" : "", forgeBless?.first ? "대장장이 강화: 오늘 가장 처음 시도하는 강화의 성공 확률 +5%p, 대실패해도 아이템이 파괴되지 않음" : "", forgeBless?.transcend ? "대장장이 강화: 최대 단계(빨간색 9단계)를 넘어 초월 강화(흰색 10단계)를 시도할 수 있음" : "", abadarBless?.gradeUp ? "오늘 첫 대출·대여: 신용 등급을 최대 2단계 높은 것으로 취급" : "", abadarBless?.waive ? "오늘 하루: 체결한 계약 하나의 연체 페널티와 계약서 인베스트가 사라짐 (대출 창에서 계약을 고르세요)" : ""],
+      flags: { kind: "blessing", deityId: deity.id, tier, ...(forgeBless ? { forgeBlessing: forgeBless } : {}), ...(abadarBless ? { abadarBlessing: abadarBless } : {}), expiresDay: state.day + Math.max(1, days), order: Date.now() }
     });
   }
   await applyInstant(actor, ops);

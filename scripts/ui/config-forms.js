@@ -1,10 +1,10 @@
-// 서비스 생성·편집, 신앙·카르마 대화창
+// 서비스 생성·편집, 신앙 대화창
 import { ID, esc, clone, WEEKDAYS, npcDays, getContent, getServices, request, typeLabel, physicalItems } from "../logic/core.js";
-import { TYPES, SERVICE_FIELDS } from "../data/defaults.js";
+import { TYPES, SERVICE_FIELDS, availableTypes } from "../data/defaults.js";
 import { npcFaith, getDeity } from "../logic/faith.js";
 import { newService } from "../logic/admin.js";
 import { groupOf } from "../logic/loans.js";
-import { opts, formFields, readForm, checkedValues, formDialog, warn } from "./base.js";
+import { opts, formFields, readForm, checkedValues, formDialog, warn, bindSceneDrop } from "./base.js";
 import { createCustomDeity } from "./content.js";
 import { SITUATIONS } from "../logic/impression.js";
 import { PERSONALITIES } from "../logic/talk.js";
@@ -24,7 +24,7 @@ const bindSearch = root => root.querySelector("[data-actor-search]")?.addEventLi
 });
 
 /** 서비스 종류별로 자동 생성 NPC에게 붙이는 직업 */
-const AUTO_JOB = { loan: "대부업자", rental: "대여상", blessing: "사제", fortune: "점술가", harrow: "해로우 점술가", mage: "마법사", adventurer: "모험가", merchant: "희귀 물품 상인", devotee: "교관" };
+const AUTO_JOB = { loan: "모험가 조합", rental: "모험가 조합", blessing: "사제", fortune: "점술가", harrow: "해로우 점술가", mage: "마법사", adventurer: "모험가", merchant: "희귀 물품 상인", devotee: "교관", smith: "대장장이", informant: "정보상", guild: "모험가 조합" };
 
 const dropPicker = selected => {
   const a = game.actors.get(selected);
@@ -66,7 +66,7 @@ export async function createServiceFlow(presetNpcId = "") {
   const templates = getContent().templates;
   const templateOptions = type => opts(Object.fromEntries(templates.filter(t => t.type === type).map(t => [t.id, t.name])));
   const picked = await formDialog("서비스 만들기", `${dropPicker(presetNpcId)}
-    <div class="npcs-field"><label>서비스 종류</label><select data-field="type">${opts(Object.fromEntries(Object.entries(TYPES).map(([k, v]) => [k, v.label])), "loan")}</select></div>
+    <div class="npcs-field"><label>서비스 종류</label><select data-field="type">${opts(Object.fromEntries(Object.entries(availableTypes()).map(([k, v]) => [k, v.label])), "loan")}</select></div>
     <div class="npcs-field"><label>템플릿</label><select data-field="templateId">${templateOptions("loan")}</select></div>`, {
     ok: "다음",
     onRender: root => {
@@ -106,10 +106,13 @@ export async function editService(service, { isNew = false } = {}) {
     ${type === "rental" ? `<h3>대여해 줄 아이템</h3>${rentalList()}` : ""}`;
   const data = await formDialog(isNew ? "새 서비스 설정" : "서비스 수정", html, {
     width: 620,
-    onRender: root => root.querySelector("[data-new-deity]").addEventListener("click", async () => {
-      const id = await createCustomDeity();
-      if (id) root.querySelector('[data-meta="faith"]').innerHTML = deityOptions(id);
-    }),
+    onRender: root => {
+      bindSceneDrop(root);
+      root.querySelector("[data-new-deity]").addEventListener("click", async () => {
+        const id = await createCustomDeity();
+        if (id) root.querySelector('[data-meta="faith"]').innerHTML = deityOptions(id);
+      });
+    },
     collect: root => {
       const meta = {};
       for (const el of root.querySelectorAll("[data-meta]")) meta[el.dataset.meta] = el.type === "checkbox" ? el.checked : el.value;
@@ -139,7 +142,7 @@ export async function copyServiceFlow(id) {
   if (data?.npcId) await request("admin.copyService", { id, npcId: data.npcId }).catch(warn);
 }
 
-/** 신앙 부여와 카르마 상호작용 (GM) */
+/** 신앙 부여 (GM) */
 export async function faithDialog(npc) {
   const pcs = game.actors.filter(a => a.type === "character");
   const data = await formDialog(`${npc.name} · NPC 설정`, `

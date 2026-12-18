@@ -15,6 +15,8 @@ export const sessionView = (sid, view) => broadcast("talk.view", { sid, ...view 
 export const sessionEnd = sid => broadcast("talk.close", { sid });
 export const sendRec = (sid, actor, index) => broadcast("talk.rec", { sid, userId: game.user.id, actorId: actor.id, name: actor.name, img: actor.img, index });
 export const recsOf = sid => sessions.get(sid)?.recs ?? new Map();
+/** 이 NPC의 대화를 엿듣는 창을 내가 열어 두었는가 (대장간 연출 등을 함께 보기 위해) */
+export const isSpectating = npcId => [...spectators.keys()].some(sid => sessions.get(sid)?.npcId === npcId);
 
 /* ---------- 들리는 거리 ---------- */
 export function canHear(actor, session) {

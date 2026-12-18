@@ -86,6 +86,13 @@ export function bindEffectBuilders(root) {
 /* ---------- 입력 폼 ---------- */
 export function field([key, label, type, hint = "", choices], value) {
   if (type === "h") return "";
+  if (type === "scenes") {
+    let list = []; try { list = JSON.parse(value || "[]"); } catch { list = []; }
+    return `<div class="npcs-field" data-scenes><label>${esc(label)}</label>
+      <div class="npcs-scene-drop" data-scene-drop>장면을 여기로 끌어다 놓으세요 (씬 디렉터리에서 드래그)</div>
+      <div class="npcs-scene-chips" data-scene-chips></div>
+      <input type="hidden" data-field="${esc(key)}" value="${esc(JSON.stringify(list))}">${hint ? `<small>${esc(hint)}</small>` : ""}</div>`;
+  }
   if (type === "effect") return effectField(key, value ?? "", label, hint);
   const help = hint ? `<small>${esc(hint)}</small>` : "";
   if (type === "check") return `<div class="npcs-field npcs-check"><label><input type="checkbox" data-field="${esc(key)}" ${value ? "checked" : ""}> ${esc(label)}</label>${help}</div>`;
@@ -162,3 +169,27 @@ export class NpcsApp extends foundry.applications.api.ApplicationV2 {
   refresh() { if (!this.holdRefresh) this.render(); }
 }
 export const refreshApps = foundry.utils.debounce(() => { for (const app of openApps) app.refresh(); }, 100);
+
+/** 서비스 설정의 '장면 끌어다 놓기' 칸을 동작시킵니다. */
+export function bindSceneDrop(root) {
+  const box = root.querySelector("[data-scenes]");
+  if (!box) return;
+  const input = box.querySelector("[data-field]"), chips = box.querySelector("[data-scene-chips]"), drop = box.querySelector("[data-scene-drop]");
+  const read = () => { try { return JSON.parse(input.value || "[]"); } catch { return []; } };
+  const paint = () => {
+    chips.innerHTML = read().map(sc => `<span class="npcs-chip" data-id="${esc(sc.id)}">${esc(sc.name)} <button type="button" data-rm="${esc(sc.id)}" title="빼기">✕</button></span>`).join("") || "<small>(등록된 장면 없음 — 활성 장면 사용)</small>";
+  };
+  chips.addEventListener("click", ev => { const id = ev.target.dataset?.rm; if (id) { input.value = JSON.stringify(read().filter(x => x.id !== id)); paint(); } });
+  drop.addEventListener("dragover", ev => { ev.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", async ev => {
+    ev.preventDefault(); drop.classList.remove("over");
+    let data; try { data = JSON.parse(ev.dataTransfer.getData("text/plain")); } catch { return; }
+    const doc = data?.type === "Scene" ? (data.uuid ? await fromUuid(data.uuid) : game.scenes.get(data.id)) : null;
+    if (!doc) return ui.notifications.warn("장면(Scene)만 끌어다 놓을 수 있습니다.");
+    const list = read();
+    if (!list.some(x => x.id === doc.id)) list.push({ id: doc.id, name: doc.name });
+    input.value = JSON.stringify(list); paint();
+  });
+  paint();
+}

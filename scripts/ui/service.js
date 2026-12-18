@@ -1,17 +1,23 @@
 // NPC를 더블클릭하면 열리는 서비스 창
 import { esc, num, fmtGp, toCp, walletCp, getState, getConfig, request, servicesFor, typeLabel, flagsOf, quantityOf, priceCp, physicalItems } from "../logic/core.js";
 import { TYPES, LOAN_KINDS } from "../data/defaults.js";
-import { UNSETTLED, STATUS, creditOf, groupOf, loanLimit, collateralCandidates } from "../logic/loans.js";
+import { UNSETTLED, STATUS, creditOf, groupOf, loanLimit, collateralCandidates, effectiveCredit, abadarFx } from "../logic/loans.js";
 import { rentalOffers, rentalLimit, RARITY_KO } from "../logic/rentals.js";
-import { npcFaith, pcFaith, getDeity, devotionOf, karmaOf, upgradeChances, blessingChoices, paidPrices, offeringCandidates, offeringResult, freeKey, extendCost, curseCandidates, isCurse, uncurseTerms, offersUncurse } from "../logic/faith.js";
+import { npcFaith, pcFaith, getDeity, devotionOf, upgradeChances, tierChances, blessingChoices, paidPrices, offeringCandidates, offeringResult, freeKey, extendCost, curseCandidates, isCurse, uncurseTerms, offersUncurse } from "../logic/faith.js";
 import { fortuneKey, harrowKey } from "../logic/readings.js";
 import { moduleEffects } from "../logic/grant.js";
 import { searchSpells, offered, castPriceCp, teachPriceCp, learnEntries, learnCheck, mageRankLimit, summarizeSpell } from "../logic/mage.js";
 import { todaysOffers, tradeCandidates, tradeCheck, rarityOf, levelOfItem } from "../logic/adventurer.js";
 import { CURRENCIES, productsOf, purifierOf, pricesOf, ownedCount, permanentEffects, purifiers } from "../logic/merchant.js";
 import { previewConvert, transferOf, convertCost } from "../logic/priest.js";
+import { createCatalyst, RELIC_CATALYSTS, CATALYST_TIERS, tierOf } from "../logic/forge.js";
+import { tierLabel } from "../data/forge-tiers.js";
+import { forgeBridge, loadForge, forgeTargets, forgeMaterials, catalystItems, catalystOf, KINDS, enabledKinds, actionsOf, grantsOn, forgeCheck, freqLabel, TYPE_KO, forgeTotalMs, catalystEffects } from "../logic/forge.js";
+import { priceFactor } from "../logic/impression.js";
 import { rotation, prerequisites, replaceable, findDedication } from "../logic/devotee.js";
 import { NpcsApp, opts, effectField, formDialog, confirmDialog } from "./base.js";
+import { membership, claimedToday, consumablePool, POTIONS, PERKS, TEAMS } from "../logic/guild.js";
+import { scenesOf, enabledMethods, methodFee, INFO_METHODS, SKILLS } from "../logic/informant.js";
 import { editService, createServiceFlow, faithDialog } from "./config-forms.js";
 
 const READING = ["fortune", "harrow"];
@@ -79,27 +85,30 @@ export class ServiceApp extends NpcsApp {
     const candidates = collateralCandidates(pc);
     const item = kind === "collateral" ? candidates.find(i => i.id === this.collateralId) ?? candidates[0] : null;
     this.collateralId = item?.id;
-    const limit = kind ? loanLimit(s, state, pc.id, kind, item) : 0;
+    const eff = effectiveCredit(state, pc, s.npcId, c.creditTable, "loan");
+    const limit = kind ? loanLimit(s, state, pc.id, kind, item, kind === "credit" && eff.boosted ? eff.score : null) : 0;
     const loans = state.loans.filter(l => l.actorId === pc.id && l.npcId === s.npcId)
       .sort((a, b) => Number(UNSETTLED.includes(b.status)) - Number(UNSETTLED.includes(a.status)) || b.startDay - a.startDay);
     const blocked = loans.some(l => l.status === "overdue");
-    return `<p>신용 <strong>${creditOf(state, pc.id, s.npcId)}</strong> · 상환 기간 ${esc(c.days)}일 · 이자 ${esc(c.interest)}%</p>
+    const canWaive = abadarFx(state, pc).waive && state.daily[`abadarWaive:${pc.id}`] !== state.day;
+    return `<p>신용 <strong>${creditOf(state, pc.id, s.npcId)}</strong>${kind === "credit" && eff.boosted ? ` <small>(아바다르의 축복: 신용 대출은 ${eff.score}로 취급)</small>` : ""} · 상환 기간 ${esc(c.days)}일 · 이자 ${esc(c.interest)}%</p>
       ${kind ? `<fieldset><legend>대출 받기</legend>
         <div class="npcs-field"><label>대출 종류</label><select data-change="loanKind">${opts(Object.fromEntries(kinds), kind)}</select></div>
-        ${kind === "collateral" ? `<div class="npcs-field"><label>담보 아이템 (가치의 ${esc(c.collateralPct)}%까지)</label><select data-change="collateral">${opts(Object.fromEntries(candidates.map(i => [i.id, `${i.name} · ${fmtGp(priceCp(i))}`])), item?.id)}</select><small>기한을 넘기면 담보는 NPC의 소지품이 됩니다.</small></div>` : `<p><small>기한을 넘기면 페널티를 받습니다.</small></p>`}
+        ${kind === "collateral" ? `<div class="npcs-field"><label>담보 아이템 (가치의 ${esc(c.collateralPct)}%까지)</label><select data-change="collateral">${opts(Object.fromEntries(candidates.map(i => [i.id, `${i.name} · ${fmtGp(priceCp(i))}`])), item?.id)}</select><small>기한을 넘기면 담보는 NPC의 소지품이 됩니다.</small></div>` : `<p><small>계약서가 작성되어 인베스트 1칸을 차지하며, 기한까지 갚지 못하면 무작위 기술 ${Math.max(1, Math.floor(num(c.penaltyCount, 1)))}개에 -${Math.max(1, Math.floor(num(c.penaltyAmount, 1)))} 페널티를 받습니다. 상환액은 원금 + 이자 ${esc(c.interest)}%입니다.</small></p>`}
         <div class="npcs-row"><label>금액(GP)</label><input type="number" data-amount min="0" step="0.01" max="${limit / 100}"><button type="button" data-act="borrow" data-id="${esc(s.id)}" ${limit <= 0 || blocked ? "disabled" : ""}>빌리기</button></div>
         <small>${blocked ? "연체 중에는 추가 대출을 받을 수 없습니다." : `빌릴 수 있는 금액 ${fmtGp(limit)}`}</small></fieldset>` : '<p class="npcs-empty">제공하는 대출 종류가 없습니다.</p>'}
       <h3>거래 기록</h3>${loans.map(l => {
         const left = l.dueCp - l.paidCp;
         return `<div class="npcs-card npcs-loan ${esc(l.status)}"><div><span class="npcs-status">${esc(STATUS[l.status])}</span> ${esc(LOAN_KINDS[l.kind])} ${fmtGp(l.principalCp)}<br><small>${UNSETTLED.includes(l.status) ? `남은 금액 <b>${fmtGp(left)}</b> · ${l.dueDay}일차까지 (현재 ${state.day}일차)` : `${l.startDay}일차 대출`}${l.itemName ? ` · 담보 ${esc(l.itemName)}` : ""}</small></div>
-          ${UNSETTLED.includes(l.status) ? `<span class="npcs-tools"><input type="number" class="npcs-short" data-pay="${esc(l.id)}" value="${left / 100}" min="0.01" step="0.01" aria-label="상환액"><button type="button" data-act="repay" data-id="${esc(l.id)}">상환</button></span>` : ""}</div>`;
+          ${UNSETTLED.includes(l.status) ? `<span class="npcs-tools"><input type="number" class="npcs-short" data-pay="${esc(l.id)}" value="${left / 100}" min="0.01" step="0.01" aria-label="상환액"><button type="button" data-act="repay" data-id="${esc(l.id)}">상환</button>${canWaive && l.waivedDay == null ? `<button type="button" data-act="loanWaive" data-id="${esc(l.id)}" title="아바다르의 최상급 축복: 이 계약의 인베스트와 연체 페널티를 오늘 하루 없앱니다">아바다르의 가호</button>` : ""}</span>` : ""}${l.waivedDay === state.day ? "<small>(아바다르의 가호로 오늘은 계약·페널티 없음)</small>" : ""}</div>`;
       }).join("") || '<p class="npcs-empty">거래 기록이 없습니다.</p>'}`;
   }
 
   rentalHtml(s, pc, state) {
-    const score = creditOf(state, pc.id, s.npcId);
+    const eff = effectiveCredit(state, pc, s.npcId, s.config.creditTable, "rental");
+    const score = eff.boosted ? eff.score : creditOf(state, pc.id, s.npcId);
     const limit = rentalLimit(s, score);
-    const offers = rentalOffers(s, state, pc.id).filter(o => o.stock > 0);
+    const offers = rentalOffers(s, state, pc.id, eff.boosted ? eff.score : null).filter(o => o.stock > 0);
     const mine = state.rentals.filter(r => r.actorId === pc.id && r.npcId === s.npcId && r.status === "active");
     return `<p>신용 <strong>${score}</strong> · ${limit ? `아이템 레벨 ${limit.level} 이하, ${RARITY_KO[limit.rarity]} 등급까지` : "현재 신용으로는 대여할 수 없습니다"} · ${esc(s.config.days)}일 대여</p>
       <h3>빌린 물건</h3>${mine.map(r => `<div class="npcs-card"><div><strong>${esc(r.itemName)}</strong><br><small>${r.dueDay}일차 시작 시 자동 반납 · 그 전에 반납하면 신용 상승(하루 1회)</small></div><button type="button" data-act="giveBack" data-id="${esc(r.id)}">반납</button></div>`).join("") || '<p class="npcs-empty">빌린 물건이 없습니다.</p>'}
@@ -125,7 +134,7 @@ export class ServiceApp extends NpcsApp {
     return `<div class="npcs-field"><label>어느 신앙의 축복을 청할까요?</label><div class="npcs-choices">${choices.map(d => `<button type="button" data-act="deity" data-id="${esc(d.id)}" class="${d.id === deity.id ? "active" : ""}">${esc(d.name)}<small>${[d.id === faithId && "NPC의 신앙", d.id === own && "나의 신앙"].filter(Boolean).join(" · ")}</small></button>`).join("")}</div></div>
       <p>신앙도 <strong>${points}</strong> · 추가 효과: ${[deity.id === faithId && "제공자 신앙", deity.id === own && "내 신앙"].filter(Boolean).join(", ") || "없음"}</p>
       <details><summary>축복 내용 보기</summary><ol>${deity.tiers.map(t => `<li>${esc(t)}</li>`).join("")}</ol></details>
-      ${c.free ? `<fieldset><legend>일일 무료 축복 (1일 지속)</legend><small>상위 단계 확률: ${up.map((p, i) => `${i + 2}단계 ${Math.round(p * 10) / 10}%`).join(" · ")}</small>
+      ${c.free ? `<fieldset><legend>일일 무료 축복 (1일 지속)</legend><small>단계별 확률: ${tierChances(points, cfg).map((p, i) => `${i + 1}단계 ${Math.round(p * 10) / 10}%`).join(" · ")} (신앙도로 해금·상승, 1단계가 가장 흔함)</small>
         <button type="button" data-act="bless" data-mode="free" data-id="${esc(s.id)}" ${used ? "disabled" : ""}>${used ? "오늘은 이미 받았습니다" : "무료 축복 받기"}</button></fieldset>` : ""}
       ${paidPrices(s).length ? `<fieldset><legend>헌금 축복 (${esc(c.paidDays)}일 지속)</legend><div class="npcs-row">${paidPrices(s).map(p => `<button type="button" data-act="bless" data-mode="paid" data-tier="${p.tier}" data-id="${esc(s.id)}">${p.tier}단계 · ${fmtGp(p.cp)}</button>`).join("")}</div></fieldset>` : ""}
       ${c.offering ? `<fieldset><legend>성물·신앙 아이템 봉헌</legend>${offering ? `<div class="npcs-row"><select data-change="offeringItem">${opts(Object.fromEntries(offerings.map(i => [i.id, `${i.name} · ${fmtGp(priceCp(i, 1))}`])), offering.id)}</select><button type="button" data-act="bless" data-mode="offer" data-id="${esc(s.id)}" ${reward ? "" : "disabled"}>1개 봉헌</button></div><small>${reward ? `${reward.tier}단계 이상 축복 · 성물 획득 ${reward.relicChance}%` : "가치가 부족합니다."}</small>` : `<small>${esc(deity.name)}의 성물이나, 이름에 '${esc(deity.name)}'이(가) 들어간 아이템이 필요합니다.</small>`}
@@ -222,6 +231,117 @@ export class ServiceApp extends NpcsApp {
       <div class="npcs-row"><button type="button" data-act="devLearn" data-id="${esc(s.id)}" ${ok && entry && slots.length && !taken ? "" : "disabled"}>${taken ? "이번 기간에는 이미 배웠습니다" : "배우기 (선택한 피트는 사라집니다)"}</button></div>`;
   }
 
+
+  guildHtml(s, pc, state) {
+    const m = membership(s, state, pc.id), got = claimedToday(state, s, pc.id), lvl = num(pc.level ?? pc.system?.details?.level?.value, 1);
+    const r = m.rank;
+    const ladder = m.list.map((x, i) => `<li class="${i === m.index ? "on" : ""}"><strong>${i + 1}단계 · ${esc(x.name)}</strong> <small>신용 ${x.min} 이상 · ${esc(POTIONS[x.potion][2])} ${x.count}개/일${x.perk !== "none" ? ` · ${esc(PERKS[x.perk])} 1개` : ""}${x.rescue > 0 ? ` · ${esc(TEAMS[x.team] ?? "구조대")} (구조 ${x.rescue}%)` : ""}</small></li>`).join("");
+    let perkHtml = "";
+    if (r?.perk === "random") perkHtml = `<p><small>오늘의 추가 혜택: 레벨 ${lvl} 이하 흔한 소모품 1개가 무작위로 지급됩니다.</small></p>`;
+    if (r?.perk === "choose") {
+      if (this.guildPool?.level !== lvl && !this.guildLoading) { this.guildLoading = true; consumablePool(lvl).then(list => { this.guildPool = { level: lvl, list }; this.guildLoading = false; this.render(); }); }
+      const list = (this.guildPool?.level === lvl ? this.guildPool.list : []).filter(e => !this.guildFilter || e.name.toLowerCase().includes(this.guildFilter.toLowerCase())).slice(0, 300);
+      if (!list.some(e => e.uuid === this.guildChoice)) this.guildChoice = list[0]?.uuid;
+      perkHtml = `<div class="npcs-field"><label>오늘의 추가 혜택: 받을 소모품 (레벨 ${lvl} 이하, 흔한 등급)</label>
+        <input type="search" data-change="guildFilter" value="${esc(this.guildFilter ?? "")}" placeholder="이름으로 찾기">
+        ${this.guildPool?.level === lvl ? `<select data-change="guildChoice">${opts(Object.fromEntries(list.map(e => [e.uuid, `${e.name} (Lv ${e.level})`])), this.guildChoice)}</select>` : "<small>목록을 불러오는 중…</small>"}</div>`;
+    }
+    return `<p>${esc(pc.name)}의 조합 신용 <strong>${m.score}</strong> · ${r ? `<strong>${esc(r.name)}</strong>` : "조합원 아님"}${m.next ? ` <small>(다음 등급 '${esc(m.next.name)}'까지 신용 ${m.next.min - m.score})</small>` : ""}</p>
+      <div class="npcs-card"><div><strong>매일 혜택: ${r ? `${esc(POTIONS[r.potion][2])} ${r.count}개` : "체력 회복 물약"}</strong>${r?.rescue > 0 ? `<br><small>구조 대상: ${esc(TEAMS[r.team] ?? "구조대")} · 사망 시 ${r.rescue}% 확률로 부활해 이 NPC 곁으로 송환됩니다.</small>` : ""}<br><small>대출·대여를 성실히 이용해 신용을 쌓으면 등급이 오릅니다.</small></div>
+        <button type="button" data-act="guildClaim" data-id="${esc(s.id)}" ${r && !got ? "" : "disabled"}>${got ? "오늘은 받았습니다" : r ? "오늘의 혜택 받기" : "조합원이 아닙니다"}</button></div>
+      ${perkHtml}
+      <h3>멤버십 등급</h3><ul class="npcs-guild-ranks">${ladder}</ul>`;
+  }
+
+  informantHtml(s, pc, state) {
+    const c = s.config, methods = enabledMethods(c), scenes = scenesOf(c);
+    if (!methods.length) return '<p class="npcs-empty">이 정보상은 지금 정보를 팔지 않습니다.</p>';
+    if (!methods.includes(this.infoMethod)) this.infoMethod = methods[0];
+    if (!scenes.some(x => x.id === this.infoScene)) this.infoScene = scenes[0]?.id ?? "";
+    const m = INFO_METHODS[this.infoMethod];
+    const key = state.daily[`info:${pc.id}:${s.npcId}`];
+    const used = key?.day === state.day ? key.count : 0, limit = Math.floor(num(c.dailyLimit));
+    const left = limit > 0 ? Math.max(0, limit - used) : Infinity;
+    const r = this.infoLast?.serviceId === s.id ? this.infoLast : null;
+    const tabs = methods.map(k => `<button type="button" role="tab" aria-selected="${k === this.infoMethod}" class="${k === this.infoMethod ? "on" : ""}" data-act="infoMethod" data-kind="${k}"><i class="fa-solid ${INFO_METHODS[k].icon ?? "fa-scroll"}"></i> ${esc(INFO_METHODS[k].label)} · ${fmtGp(methodFee(c, k))}</button>`).join("");
+    return `<div class="npcs-forge-kinds" role="tablist">${tabs}</div>
+      <p><small>${esc(m.hint ?? "")}</small></p>
+      <div class="npcs-field"><label>알아볼 장면</label>${scenes.length ? `<select data-change="infoScene">${opts(Object.fromEntries(scenes.map(x => [x.id, x.name])), this.infoScene)}</select>` : "<small>등록된 장면이 없습니다.</small>"}</div>
+      <div class="npcs-row"><button type="button" data-act="infoBuy" data-id="${esc(s.id)}" ${left && scenes.length ? "" : "disabled"}>${left ? `정보 구하기 · ${fmtGp(methodFee(c, this.infoMethod))}` : "오늘은 더 이상 살 수 없습니다"}</button><small>${limit > 0 ? `오늘 남은 횟수 ${left}` : ""}</small></div>
+      ${r ? `<div class="npcs-card npcs-info-result"><div><small>${esc(r.scene)} · ${esc(INFO_METHODS[r.method]?.label ?? "")}</small><p>${esc(r.text)}</p>${r.effect ? `<strong class="npcs-fx ${r.effect}">${r.effect === "good" ? "행운" : "불운"}</strong> <small>${esc(r.fx)}</small>` : ""}</div></div>` : ""}`;
+  }
+
+  smithHtml(s, pc, state) {
+    if (!forgeBridge()) {
+      if (!this.smithLoading) { this.smithLoading = true; loadForge().then(b => { this.smithFailed = !b; this.render(); }); }
+      return this.smithFailed ? '<p class="npcs-empty">Action Forge 모듈의 파일을 불러오지 못했습니다. 모듈이 켜져 있는지, 버전이 맞는지 확인하세요. (F12 콘솔 참고)</p>' : '<p class="npcs-empty">대장간을 준비하는 중입니다…</p>';
+    }
+    const c = s.config, npc = this.npc;
+    const kinds = enabledKinds(s);
+    if (!kinds.length) return '<p class="npcs-empty">이 대장장이는 제공하는 강화가 없습니다.</p>';
+    if (!kinds.includes(this.smithKind)) this.smithKind = kinds[0];
+    const kind = this.smithKind, K = KINDS[kind];
+    const targets = forgeTargets(pc);
+    const target = targets.find(i => i.id === this.smithTarget) ?? null;
+    const materials = kind === "action" ? forgeMaterials(pc, target) : [];
+    const material = materials.find(i => i.id === this.smithMaterial) ?? null;
+    const cats = catalystItems(pc);
+    const catalyst = cats.find(i => i.id === this.smithCatalyst) ?? null;
+    const acts = material ? actionsOf(material) : [];
+    const action = acts.find(a => a.key === this.smithAction) ?? (acts.length === 1 ? acts[0] : null);
+    const check = target ? forgeCheck(s, npc, pc, { kind, targetId: target.id, materialId: material?.id, catalystId: catalyst?.id, actionKey: action?.key }) : null;
+    const limit = Math.floor(num(c.dailyLimit)), key = `forge:${pc.id}:${npc.id}`;
+    const used = state.daily[key]?.day === state.day ? state.daily[key].count : 0;
+    const left = limit > 0 ? Math.max(0, limit - used) : Infinity;
+    const lv = i => Number(i.system?.level?.value ?? 0);
+    const granted = target ? grantsOn(target) : [];
+    const o = check?.odds;
+    const sign = v => (v > 0 ? `+${v}` : `${v}`);
+    const partName = { base: "기본 성공률", npc: `${npc.name}의 솜씨 (Lv ${num(npc.system?.details?.level?.value)})`, actions: `이미 부여된 액션 ${o?.count ?? 0}개`, material: `재료 레벨 ${o?.materialLevel ?? 0}`, over: `재료가 대상보다 ${o?.over ?? 0}레벨 높음`, item: `아이템 레벨 ${o?.targetLevel ?? 0}`, tool: "촉매", blessing: "토라그의 축복 (오늘 첫 강화)", tier: `강화 단계 ${o ? tierLabel(tierOf(target)) : ""}` };
+    const partRows = o ? Object.entries(o.parts).map(([k, v]) => [partName[k] ?? k, v]).filter(([, v]) => v) : [];
+    const fee = check?.ok ? Math.round(check.feeCp * priceFactor(npc)) : 0;
+    const keep = "성공·실패와 상관없이";
+    const catIds = new Set(cats.map(i => i.id)), matIds = new Set(materials.map(i => i.id));
+    const slot = (name, label, it, sub, locked, lockText) => `<div class="npcs-slot ${it ? "filled" : ""} ${locked ? "locked" : ""}" data-slot="${name}">
+        <small class="npcs-slot-label">${label}</small>
+        ${it ? `<img src="${esc(it.img)}" alt=""><strong class="${name === "catalyst" ? "" : `npcs-tier-${tierOf(it)}`}">${esc(it.name)}</strong><small>${esc(sub)}</small><button type="button" class="npcs-slot-x" data-act="smithClear" data-slot="${name}" title="비우기">✕</button>`
+          : `<span class="npcs-slot-empty">${locked ? lockText : "여기에 끌어다 놓기"}</span>`}</div>`;
+    const tile = i => {
+      const isCat = catIds.has(i.id);
+      const cls = i.id === target?.id ? "is-target" : i.id === material?.id ? "is-catalyst" : i.id === catalyst?.id ? "is-tool" : isCat ? "tool" : target && kind === "action" && !matIds.has(i.id) ? "dim" : "";
+      const info = isCat ? catalystOf(i) : null;
+      return `<div class="npcs-bag-item ${cls}" draggable="true" data-bag="${esc(i.id)}" data-uuid="${esc(i.uuid)}" title="${esc(i.name)}"><img src="${esc(i.img)}" alt=""><span class="${isCat ? "" : `npcs-tier-${tierOf(i)}`}">${esc(i.name)}</span><small>${isCat ? `촉매 ${info.tier}단계` : `Lv ${lv(i)} · ✦${actionsOf(i).length} · ${tierLabel(tierOf(i))}`}</small></div>`;
+    };
+    const bag = [...targets, ...cats.filter(i => !targets.some(t => t.id === i.id))];
+    const gmBar = game.user.isGM ? `<div class="npcs-bar npcs-gm"><span>GM</span><button type="button" data-act="smithMakeCat">촉매 만들기 (선택한 캐릭터에게)</button></div>` : "";
+    const tabs = gmBar + `<div class="npcs-forge-kinds" role="tablist">${kinds.map(k => `<button type="button" role="tab" aria-selected="${k === kind}" class="${k === kind ? "on" : ""}" data-act="smithKind" data-kind="${k}"><i class="fa-solid ${KINDS[k].icon}"></i> ${KINDS[k].label}</button>`).join("")}</div>`;
+    const fx = o?.fx ?? catalystEffects(catalyst ? catalystOf(catalyst) : null);
+    const preview = !check?.ok ? "" : kind === "action"
+      ? (check.mode === "freq" ? `<strong>${esc(action.name)}</strong>의 사용 빈도가 <b>${esc(freqLabel(check.same.spec.frequency))}</b> → <b>${esc(freqLabel({ ...check.same.spec.frequency, max: num(check.same.spec.frequency.max, 1) + 1 + fx.extraUse }))}</b>로 늘어납니다${fx.extraUse ? " (토라그의 성유물 +1 포함)" : ""}. 대성공이면 1회 더 늘어납니다.` : `<strong>${esc(action.name)}</strong>이(가) ${esc(target.name)}에 새로 부여됩니다. 대성공이면 사용 횟수가 1회 늘어난 채로 부여됩니다.`)
+      : kind === "tune" ? `${esc(target.name)}에 부여된 효과 ${granted.length}개의 DC가 오릅니다. (성공 +1, 대성공 +2, 대실패 -1)`
+        : kind === "dura" ? `${esc(target.name)}의 내구도가 10% 늘어납니다. (대성공: 경도 +1도 함께 / 대실패: 내구도 -10%)`
+          : `${esc(target.name)}의 경도가 1 오릅니다. (대성공: 내구도 +10%도 함께 / 대실패: 경도 -1)`;
+    return `<p>${esc(npc.name)}에게 장비 강화를 맡깁니다.${kind === "action" ? ` 재료는 ${keep} 사라집니다.` : ""} 촉매는 쓰면 사라집니다.${limit > 0 ? ` 오늘 남은 횟수 ${left}/${limit}` : ""}</p>
+      ${tabs}<p class="npcs-hint">${esc(K.hint)}</p>
+      <div class="npcs-forge-bench three">
+        ${slot("target", "강화 대상", target, target ? `${TYPE_KO[target.type] ?? target.type} · Lv ${lv(target)} · 액션 ${granted.length}개` : "")}
+        ${slot("material", "강화 재료", material, material ? `Lv ${lv(material)} · 액션 ${acts.length}개` : "", kind !== "action" || !target, kind !== "action" ? "이 강화에는 필요 없음" : "대상을 먼저 놓으세요")}
+        ${slot("catalyst", "촉매 (선택)", catalyst, catalyst ? catalystOf(catalyst).label : "", false)}
+      </div>
+      <p class="npcs-hint">아래 가방이나 캐릭터 시트의 아이템을 칸으로 끌어다 놓으세요. 클릭해도 놓입니다.${kind === "action" ? " 재료는 대상과 같은 유형이어야 하고 액션이 담겨 있어야 합니다." : ""} 촉매는 강화 확률에 영향을 줍니다.</p>
+      <div class="npcs-forge-bag">${bag.length ? bag.map(tile).join("") : '<p class="npcs-empty">강화할 수 있는 아이템(수량 1개의 무기·방어구·방패·장비)이 없습니다.</p>'}</div>
+      ${catalyst ? `<p class="npcs-forge-fx">◆ ${esc(catalystOf(catalyst).label)}: ${esc(fx.secret ? "???" : fx.text)}</p>` : ""}
+      ${kind === "action" && target && !materials.length ? `<p class="npcs-empty">액션이 부여된 같은 유형(${TYPE_KO[target.type] ?? target.type})의 아이템이 없습니다.</p>` : ""}
+      ${material ? `<fieldset><legend>옮길 액션</legend><div class="npcs-forge-acts">${acts.map(a => `<div class="npcs-card npcs-pick ${action?.key === a.key ? "active" : ""}"><img src="${esc(a.img || "icons/svg/aura.svg")}" alt=""><div><strong>${esc(a.name)}</strong><br><small>${esc(freqLabel(a.spec?.frequency))}${granted.some(g => g.name === a.name) ? " · 대상에 이미 있는 액션 (사용 빈도 +1회)" : " · 새로 부여"}</small></div><button type="button" data-act="smithAction" data-key="${esc(a.key)}">${action?.key === a.key ? "선택됨" : "고르기"}</button></div>`).join("")}</div></fieldset>` : ""}
+      ${check && (check.ok || target) ? `<fieldset><legend>예상 결과</legend>${check.ok ? `
+        <div class="npcs-forge-odds four"><span class="great"><b>${o.great}%</b>대성공</span><span><b>${o.plain}%</b>성공</span><span class="bad"><b>${o.fail}%</b>실패</span><span class="worst"><b>${o.crit}%</b>대실패</span></div>
+        <ul class="npcs-forge-parts">${partRows.map(([l, v]) => `<li>${esc(l)} ${sign(v)}%p</li>`).join("")}</ul>
+        <p>${preview}</p>
+        <p class="npcs-forge-fx">강화 단계 ${tierLabel(check.tier)}${check.tier >= 9 ? " → 초월 강화 시도" : ` → 성공하면 ${tierLabel(check.tier + 1)}`}${check.tier >= 6 ? ` · 실패하면 ${num(c.downgradeChance, 50)}% 확률로 단계 하락과 행동 횟수 감소` : ""}${check.blessing?.first ? " · 토라그의 축복: 오늘 첫 강화 +" + check.blessing.first + "%p" : ""}</p>
+        <p><small>수수료 ${fmtGp(fee)} (상황·호의에 따라 달라질 수 있음)${kind === "action" && c.destroyOnCrit ? ` · 대실패하면 ${esc(target.name)}이(가) 파괴됩니다${fx.protect ? " (아바다르의 성유물이 막아 줍니다)" : ""}.` : ""}</small></p>
+        <div class="npcs-row"><button type="button" data-act="smithGo" data-id="${esc(s.id)}" ${left ? "" : "disabled"}>${left ? "강화 의뢰하기" : "오늘은 더 이상 맡길 수 없습니다"}</button></div>` : `<p class="npcs-off">${esc(check.reason)}</p>`}</fieldset>` : ""}`;
+  }
+
   handlers() {
     const need = () => this.pc?.id;
     const value = sel => num(this.element.querySelector(sel)?.value);
@@ -239,6 +359,7 @@ export class ServiceApp extends NpcsApp {
       faith: async () => { await faithDialog(this.npc); this.render(); },
       karma: el => request("faith.devotion", { actorId: need(), deityId: npcFaith(this.npc), delta: num(el.dataset.delta), reason: `${this.npc.name}와의 상호작용` }),
       borrow: el => this.once(el, () => request("loan.borrow", { serviceId: el.dataset.id, actorId: need(), kind: this.loanKind, amountGp: value("[data-amount]"), itemId: this.collateralId })),
+      loanWaive: el => this.once(el, () => request("loan.waive", { loanId: el.dataset.id })),
       repay: el => this.once(el, () => request("loan.repay", { loanId: el.dataset.id, amountGp: value(`[data-pay="${el.dataset.id}"]`) })),
       rent: el => this.once(el, () => request("rental.rent", { serviceId: el.dataset.service, actorId: need(), itemId: el.dataset.id })),
       giveBack: el => this.once(el, () => request("rental.return", { rentalId: el.dataset.id })),
@@ -277,7 +398,50 @@ export class ServiceApp extends NpcsApp {
         const r = await request("mage.use", { serviceId: el.dataset.id, actorId: need(), uuid: this.mageSpell.spell.uuid, mode: el.dataset.mode, entryId: sel?.value || this.mageEntry });
         ui.notifications.info(`${r.name}: ${r.result}`);
       }),
+      guildClaim: el => this.once(el, () => request("guild.claim", { serviceId: el.dataset.id, actorId: need(), choiceUuid: this.guildChoice })),
+      guildFilter: el => { this.guildFilter = el.value; this.render(); },
+      guildChoice: el => { this.guildChoice = el.value; },
+      infoMethod: el => { this.infoMethod = el.dataset.kind; this.render(); },
+      infoBuy: el => this.once(el, async () => {
+        const sv = service(el.dataset.id);
+        const r = await request("info.buy", { serviceId: sv.id, actorId: need(), method: this.infoMethod, sceneId: this.infoScene });
+        this.infoLast = { ...r, serviceId: sv.id };
+      }),
+      smithMakeCat: async () => {
+        const pc = this.pc; if (!pc) return;
+        const d = await formDialog("촉매 만들기", `<div class="npcs-field"><label>등급</label><select data-field="tier">${opts(Object.fromEntries(CATALYST_TIERS.map((n, i) => [i + 1, n])), 1)}</select></div>
+          <div class="npcs-field"><label>성유물 (상급·최상급만 특수 효과)</label><select data-field="relic">${opts({ "": "일반 촉매", ...Object.fromEntries(Object.entries(RELIC_CATALYSTS).map(([k, v]) => [k, v.name])) }, "")}</select></div>`, { ok: "만들기", width: 360 });
+        if (!d) return;
+        const tier = Number(d.tier);
+        if (d.relic && tier < 4) return ui.notifications.warn("성유물은 상급(4) 또는 최상급(5)만 만들 수 있습니다.");
+        await createCatalyst(pc, tier, d.relic);
+        ui.notifications.info(`${pc.name}에게 촉매를 주었습니다.`);
+      },
+      smithKind: el => { this.smithKind = el.dataset.kind; this.smithMaterial = this.smithAction = ""; this.render(); },
+      smithClear: el => {
+        const n = el.dataset.slot;
+        if (n === "target") this.smithTarget = this.smithMaterial = this.smithAction = ""; else if (n === "material") this.smithMaterial = this.smithAction = ""; else this.smithCatalyst = "";
+        this.render();
+      },
+      smithAction: el => { this.smithAction = el.dataset.key; this.render(); },
+      smithGo: el => this.once(el, async () => {
+        const sv = service(el.dataset.id), pc = this.pc;
+        const sel = { kind: this.smithKind, targetId: this.smithTarget, materialId: this.smithMaterial, catalystId: this.smithCatalyst, actionKey: this.smithAction };
+        const check = forgeCheck(sv, this.npc, pc, sel);
+        if (!check.ok) return ui.notifications.warn(check.reason);
+        const c = sv.config, o = check.odds;
+        const lines = [check.kind === "action" ? `재료 '${check.material.name}'은(는) 결과와 상관없이 사라집니다.` : "", check.catalyst ? `촉매 '${check.catalyst.name}'은(는) 사라집니다.` : "", check.kind === "action" && c.destroyOnCrit ? `대실패(${o.crit}%)하면 '${check.target.name}'이(가) 파괴됩니다${o.fx.protect ? " (촉매가 막아 줌)" : ""}.` : ""].filter(Boolean).join(" ");
+        if (!(await confirmDialog("강화 의뢰", `${KINDS[check.kind].label} — 대성공 ${o.great}% / 성공 ${o.plain}% / 실패 ${o.fail}% / 대실패 ${o.crit}%. ${lines} 진행할까요?`))) return;
+        // 연출이 끝날 때까지 이 창은 결과를 미리 보여주지 않습니다.
+        this.holdRefresh = true;
+        try {
+          const r = await request("forge.start", { serviceId: sv.id, actorId: need(), ...sel });
+          await new Promise(res => setTimeout(res, forgeTotalMs(r?.event, r?.failEgg)));
+        } finally { this.holdRefresh = false; }
+        this.smithTarget = this.smithMaterial = this.smithCatalyst = this.smithAction = "";
+      }),
       advPick: el => { this.advOffer = el.dataset.id; this.advItem = ""; this.render(); },
+      infoScene: el => { this.infoScene = el.value; this.render(); },
       advItem: el => { this.advItem = el.value; this.render(); },
       advTrade: el => this.once(el, async () => {
         const r = await request("adv.trade", { serviceId: el.dataset.id, actorId: need(), offerId: this.advOffer, itemId: this.advItem });
@@ -309,7 +473,7 @@ export class ServiceApp extends NpcsApp {
         const sv = service(el.dataset.id), p = sv.config.purifier ?? {};
         const d = await formDialog("제거 물약 설정", `<div class="npcs-field npcs-check"><label><input type="checkbox" data-field="on" ${p.on ? "checked" : ""}> 판매함</label></div>
           <div class="npcs-field"><label>이름</label><input data-field="name" value="${esc(p.name ?? "제거 물약")}"></div>
-          ${["gp", "karma", "credit"].map(k => `<div class="npcs-field"><label>${CURRENCIES[k]} 가격 (0이면 이 수단 불가)</label><input type="number" data-field="${k}" value="${num(p[k])}"></div>`).join("")}`);
+          ${["gp", "credit"].map(k => `<div class="npcs-field"><label>${CURRENCIES[k]} 가격 (0이면 이 수단 불가)</label><input type="number" data-field="${k}" value="${num(p[k])}"></div>`).join("")}`);
         if (d) { await request("merchant.save", { serviceId: sv.id, products: sv.config.products ?? [], purifier: d }); this.render(); }
       },
       convert: el => this.once(el, async () => {
@@ -338,6 +502,7 @@ export class ServiceApp extends NpcsApp {
       this.needOffers = null; this.fetching = true;
       request("adv.offers", { serviceId: sid }).catch(() => {}).finally(() => { this.fetching = false; this.render(); });
     }
+    this.bindForgeDrag(content);
     const drop = content.querySelector("[data-drop]");
     if (drop) {
       drop.addEventListener("dragover", ev => { ev.preventDefault(); drop.classList.add("over"); });
@@ -353,6 +518,66 @@ export class ServiceApp extends NpcsApp {
     }
   }
 
+  /** 대장간: 가방 아이템/캐릭터 시트 아이템을 좌(대상)·우(촉매) 칸에 끌어다 놓기 */
+  bindForgeDrag(content) {
+    const slots = content.querySelectorAll("[data-slot]");
+    if (!slots.length) return;
+    const assign = (slotName, id) => {
+      const pc = this.pc;
+      if (!pc || !id) return;
+      const kind = this.smithKind;
+      if (slotName === "target") {
+        if (!forgeTargets(pc).some(i => i.id === id)) return ui.notifications.warn("강화할 수 없는 아이템입니다. (수량 1개의 무기·방어구·방패·장비만 가능)");
+        if (id !== this.smithTarget) { this.smithTarget = id; this.smithMaterial = this.smithAction = ""; }
+      } else if (slotName === "material") {
+        const target = forgeTargets(pc).find(i => i.id === this.smithTarget);
+        if (kind !== "action") return ui.notifications.warn("이 강화에는 재료가 필요 없습니다.");
+        if (!target) return ui.notifications.warn("강화 대상을 먼저 놓으세요.");
+        if (!forgeMaterials(pc, target).some(i => i.id === id)) return ui.notifications.warn(`재료는 대상과 같은 유형(${TYPE_KO[target.type] ?? target.type})이며 액션이 부여된 다른 아이템이어야 합니다.`);
+        this.smithMaterial = id; this.smithAction = "";
+      } else {
+        if (!catalystItems(pc).some(i => i.id === id)) return ui.notifications.warn("촉매로 쓸 수 있는 아이템이 아닙니다. (○○급 촉매 또는 성유물 촉매)");
+        this.smithCatalyst = id;
+      }
+      this.render();
+    };
+    content.querySelectorAll("[data-bag]").forEach(el => {
+      el.addEventListener("dragstart", ev => {
+        ev.dataTransfer.setData("text/plain", JSON.stringify({ type: "Item", uuid: el.dataset.uuid, npcsForge: el.dataset.bag }));
+        ev.dataTransfer.effectAllowed = "copy";
+        el.classList.add("dragging");
+        const isCat = catalystItems(this.pc).some(i => i.id === el.dataset.bag);
+        content.querySelector('[data-slot="catalyst"]')?.classList.toggle("ready", isCat);
+        content.querySelector('[data-slot="target"]')?.classList.toggle("ready", !isCat);
+        content.querySelector('[data-slot="material"]:not(.locked)')?.classList.toggle("ready", !isCat);
+      });
+      el.addEventListener("dragend", () => { el.classList.remove("dragging"); slots.forEach(s => s.classList.remove("ready", "over")); });
+      el.addEventListener("click", () => {
+        const id = el.dataset.bag, pc = this.pc;
+        if (catalystItems(pc).some(i => i.id === id)) return assign("catalyst", id);
+        const target = forgeTargets(pc).find(i => i.id === this.smithTarget);
+        if (id === this.smithTarget) { this.smithTarget = this.smithMaterial = this.smithAction = ""; return this.render(); }
+        if (target && this.smithKind === "action" && forgeMaterials(pc, target).some(i => i.id === id)) return assign("material", id);
+        assign("target", id);
+      });
+    });
+    slots.forEach(slot => {
+      slot.addEventListener("dragover", ev => { ev.preventDefault(); slot.classList.add("over"); });
+      slot.addEventListener("dragleave", () => slot.classList.remove("over"));
+      slot.addEventListener("drop", async ev => {
+        ev.preventDefault(); slot.classList.remove("over");
+        let data; try { data = JSON.parse(ev.dataTransfer.getData("text/plain")); } catch { return; }
+        let id = data?.npcsForge;
+        if (!id && data?.uuid) {
+          const item = await fromUuid(data.uuid);
+          if (!item || item.parent?.id !== this.actorId) return ui.notifications.warn("선택한 캐릭터가 가진 아이템만 올릴 수 있습니다.");
+          id = item.id;
+        }
+        assign(slot.dataset.slot, id);
+      });
+    });
+  }
+
   async editProduct(serviceId, productId) {
     const sv = servicesFor(this.npcId).find(x => x.id === serviceId);
     const list = sv.config.products ?? [], cur = list.find(p => p.id === productId) ?? {};
@@ -361,7 +586,7 @@ export class ServiceApp extends NpcsApp {
       <div class="npcs-field"><label>아이콘 경로 (선택)</label><input data-field="img" value="${esc(cur.img ?? "")}"></div>
       <div class="npcs-field"><label>설명</label><textarea data-field="desc" rows="3">${esc(cur.desc ?? "")}</textarea></div>
       ${effectField("effect", cur.effect ?? "", "영구 효과", "예: 지각 +1(아이템), AC -1")}
-      ${["gp", "karma", "credit"].map(k => `<div class="npcs-field"><label>${CURRENCIES[k]} 가격 (0이면 이 수단 불가)</label><input type="number" data-field="${k}" value="${num(cur[k])}"></div>`).join("")}`, { width: 620 });
+      ${["gp", "credit"].map(k => `<div class="npcs-field"><label>${CURRENCIES[k]} 가격 (0이면 이 수단 불가)</label><input type="number" data-field="${k}" value="${num(cur[k])}"></div>`).join("")}`, { width: 620 });
     if (!d?.name) return;
     const next = productId ? list.map(p => p.id === productId ? { ...p, ...d } : p) : [...list, d];
     await request("merchant.save", { serviceId, products: next });

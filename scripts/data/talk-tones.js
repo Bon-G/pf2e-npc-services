@@ -154,6 +154,8 @@ export function toneify(text, personality, rng = Math.random) {
   else if (personality === "bright") s = s.replace(/\.(\s|$)/g, "!$1");
   else if (personality === "timid") s = s.replace(/\.(\s|$)/g, "…$1");
   else if (personality === "scary") s = s.replace(/\.(\s|$)/g, "…$1");
+  else if (personality === "mystic" || personality === "stealthy") s = s.replace(/\.(\s|$)/g, "…$1");
+  else if (personality === "child" || personality === "jolly" || personality === "orator") s = s.replace(/\.(\s|$)/g, "!$1");
   else if (personality === "silent") s = (s.match(/^[^.?!]*[.?!]?/) ?? [s])[0].replace(/[.!]$/, "…");
   if (!tone) return s;
   if (rng() < 0.55) s = pick(tone.pre) + s;

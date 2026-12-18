@@ -1,16 +1,16 @@
 import { ID, esc, num, getServices, getState, getConfig, getContent, request, typeLabel, fmtGp } from "../logic/core.js";
-import { TYPES, SETTING_FIELDS, DEFAULT_SETTINGS, LOAN_KINDS } from "../data/defaults.js";
+import { TYPES, SETTING_FIELDS, DEFAULT_SETTINGS, LOAN_KINDS, availableTypes } from "../data/defaults.js";
 import { UNSETTLED, STATUS } from "../logic/loans.js";
 import { RENTAL_STATUS } from "../logic/rentals.js";
 import { impressionLabel } from "../logic/impression.js";
-import { getDeity, curseTier, devotionOf, karmaOf, karmaAxis } from "../logic/faith.js";
+import { getDeity, curseTier, devotionOf } from "../logic/faith.js";
 import { exportData, validateImport } from "../logic/admin.js";
 import { NpcsApp, opts, formFields, readForm, formDialog, confirmDialog } from "./base.js";
 import { createServiceFlow, editService, copyServiceFlow, deityOptions } from "./config-forms.js";
 import { contentHtml, contentHandlers } from "./content.js";
 import { openServiceWindow } from "./service.js";
 
-const TABS = { list: "서비스 목록", templates: "템플릿 설정", records: "대출·대여 기록", karma: "신앙도·카르마·신용", settings: "설정" };
+const TABS = { list: "서비스 목록", templates: "템플릿 설정", records: "대출·대여 기록", karma: "신앙도·신용", settings: "설정" };
 
 function summary(s) {
   const c = s.config;
@@ -18,6 +18,9 @@ function summary(s) {
     case "loan": return `${Object.entries(LOAN_KINDS).filter(([k]) => c[k]).map(([, l]) => l).join(", ")} · ${c.days}일 · 이자 ${c.interest}%`;
     case "rental": return `아이템 ${c.items?.length ?? 0}종 · 대여료 ${c.feePct}% · ${c.days}일`;
     case "blessing": return `${getDeity(game.actors.get(s.npcId)?.getFlag(ID, "faith"))?.name ?? "신앙 미지정"} · ${c.free ? "일일 무료" : "유료만"}${c.uncurse ? " · 해주" : ""}`;
+    case "smith": return `기본 ${c.baseChance}% · 수수료 ${c.feeBase}GP+레벨당 ${c.feePerLevel}GP${globalThis.game?.modules?.get("pf2e-action-forge")?.active ? "" : " · Action Forge 꺼짐(숨김)"}`;
+    case "guild": return `등급 ${(c.ranks ?? "").split("\n").filter(Boolean).length}단계 · 매일 물약 + 구조대`;
+    case "informant": return `장면 ${(() => { try { return JSON.parse(c.scenes || "[]").length; } catch { return 0; } })() || "활성"}개 · 행운/불운 ${c.fortuneChance}%`;
     case "uncurse": return `비용 ${c.uncurseCostPct}%`;
     case "fortune": return `${c.price} GP · 효과 ${c.effectChance}% · ${{ crystal: "수정구", teacup: "찻잔", star: "별똥별" }[c.game]}`;
     default: return `${c.price} GP · ${c.draw}장 · ${[c.major && "메이저", c.minor && "마이너", c.custom && "커스텀"].filter(Boolean).join("+") || "덱 없음"}`;
@@ -48,7 +51,7 @@ export class ManagerApp extends NpcsApp {
   listHtml() {
     const services = getServices().filter(s => !this.filter || s.type === this.filter);
     return `<div class="npcs-bar"><button type="button" data-act="create"><i class="fa-solid fa-plus"></i> 서비스 만들기</button>
-      <select data-change="filter" aria-label="종류 필터">${opts({ "": "모든 종류", ...Object.fromEntries(Object.entries(TYPES).map(([k, v]) => [k, v.label])) }, this.filter)}</select></div>
+      <select data-change="filter" aria-label="종류 필터">${opts({ "": "모든 종류", ...Object.fromEntries(Object.entries(availableTypes()).map(([k, v]) => [k, v.label])) }, this.filter)}</select></div>
       ${services.length ? services.map(s => {
         const npc = game.actors.get(s.npcId);
         return `<div class="npcs-card ${s.enabled === false ? "npcs-off" : ""}">
@@ -91,7 +94,6 @@ export class ManagerApp extends NpcsApp {
       ...Object.entries(credit.npc ?? {}).map(([k, v]) => ["npc", k, game.actors.get(k)?.name ?? "삭제된 NPC", v])
     ];
     return `<div class="npcs-bar"><label>캐릭터</label><select data-change="karmaActor">${opts(Object.fromEntries(pcs.map(a => [a.id, a.name])), actor.id)}</select></div>
-      <h3>카르마</h3><div class="npcs-grid"><label>${esc(actor.name)}의 카르마 <small>(자기 신앙 기준, 선악 축 ${karmaAxis(state, actor.id)})</small><input type="number" min="-1000" max="1000" value="${karmaOf(state, actor)}" data-change="setKarmaValue"></label></div>
       <h3>신앙도 (-1000 ~ 1000, 음수면 저주 위험)</h3><div class="npcs-grid">${getContent().deities.map(d => {
         const k = devotionOf(state, actor.id, d.id), t = curseTier(k);
         return `<label class="${k < 0 ? "negative" : k > 0 ? "positive" : ""}">${esc(d.name)}${t ? ` <small>저주 ${t}단계 위험</small>` : ""}<input type="number" min="-1000" max="1000" value="${k}" data-change="setKarma" data-id="${esc(d.id)}"></label>`;
@@ -124,7 +126,7 @@ export class ManagerApp extends NpcsApp {
         ui.notifications.info(`${result.day}일차가 되었습니다. 처리 ${result.log.length}건`);
       },
       export: async () => {
-        const d = await formDialog("Export", formFields([["records", "진행 기록 포함 (일차, 대출, 대여, 카르마, 신용)", "check"]], { records: false }), { ok: "내보내기" });
+        const d = await formDialog("Export", formFields([["records", "진행 기록 포함 (일차, 대출, 대여, 신용)", "check"]], { records: false }), { ok: "내보내기" });
         if (!d) return;
         const save = foundry.utils.saveDataToFile ?? globalThis.saveDataToFile;
         save(JSON.stringify(exportData(d), null, 2), "application/json", `npc-services-${game.world.id}.json`);
@@ -159,7 +161,6 @@ export class ManagerApp extends NpcsApp {
       karmaActor(el) { this.karmaActor = el.value; this.render(); },
       setKarma(el) { return request("faith.devotion", { actorId: this.karmaActor, deityId: el.dataset.id, set: num(el.value), reason: "GM 조정" }); },
       setImpression(el) { return request("talk.impression", { actorId: this.karmaActor, npcId: el.dataset.id, value: num(el.value) }); },
-      setKarmaValue(el) { return request("faith.devotion", { actorId: this.karmaActor, karma: num(el.value), reason: "GM 조정" }); },
       setCredit(el) { return request("admin.credit", { actorId: this.karmaActor, kind: el.dataset.kind, key: el.dataset.id, value: num(el.value) }); },
       async addCredit() {
         const npcs = game.actors.filter(a => a.type === "npc");

@@ -1,13 +1,15 @@
 // 서비스 NPC와의 대화창 (비주얼 노벨풍)
 import { ID, esc, getConfig, getState, servicesFor, request, typeLabel, npcPresentToday } from "../logic/core.js";
 import { TYPES } from "../data/defaults.js";
+import { ranksOf } from "../logic/guild.js";
 import { findSpeaker, lineFor, rectOf, rectGap, inRange, infoLine } from "../logic/talk.js";
 import { getDeity, npcFaith } from "../logic/faith.js";
 import { situationOf, impressionOf } from "../logic/impression.js";
 import { seedOf, giftCandidates } from "../logic/talk-actions.js";
 import {
-  profileOf, buildCasual, casualReaction, buildFaith, faithReaction, buildErrand, errandAcceptLines, errandDoneLines, buildEvent, eventReaction, giftLines, situationLine
+  profileOf, limitLines, buildCasual, casualReaction, buildFaith, faithReaction, buildErrand, errandAcceptLines, errandDoneLines, buildEvent, eventReaction, giftLines, situationLine
 } from "../logic/talk-text.js";
+import { guildLines, TOPICS } from "../data/guild-lines.js";
 import { opts, formDialog } from "./base.js";
 import { sessionStart, sessionView, sessionEnd, localApps, recsOf } from "./eavesdrop.js";
 import { NpcsApp } from "./base.js";
@@ -54,19 +56,14 @@ export class DialogueApp extends NpcsApp {
     if (!npc) return "";
     const auto = game.settings.get(ID, "autoRead");
     return `<div class="npcs-vn-stage" data-state="${this.phase}">
-      <div class="npcs-vn-portrait"><img src="${esc(npc.img)}" alt="" draggable="false" onload="const w=this.parentElement;w.style.height=Math.round(this.offsetHeight*0.6)+'px'"></div>
+      <div class="npcs-vn-portrait"><img src="${esc(npc.img)}" alt="" draggable="false" onload="const w=this.parentElement;w.style.height=Math.round(this.offsetHeight/3)+'px'"></div>
       <div class="npcs-vn-choices"></div>
       <div class="npcs-vn-name">
         <strong>${esc(npc.name)}</strong><small>${esc(infoLine(npc, this.speaker?.actor))}</small>
-        <button type="button" class="npcs-vn-menu" data-act="menu" aria-label="메뉴" aria-expanded="false"><i class="fa-solid fa-ellipsis"></i></button>
-        <div class="npcs-vn-menulist" hidden>
-          <button type="button" data-act="toggleAuto" role="menuitemcheckbox" aria-checked="${auto}"><i class="fa-solid fa-volume-high"></i> 자동 읽기 <b>${auto ? "켬" : "끔"}</b></button>
-          <button type="button" data-act="close"><i class="fa-solid fa-xmark"></i> 대화 종료</button>
-        </div>
+        <button type="button" class="npcs-vn-voice ${auto ? "on" : ""}" data-act="toggleAuto" role="switch" aria-checked="${auto}" aria-label="자동 읽기" title="자동 읽기 ${auto ? "켬" : "끔"}"><i class="fa-solid fa-bullhorn"></i></button>
       </div>
       <div class="npcs-vn-box" data-act="advance" tabindex="0" role="button" aria-label="다음 대사">
         <p class="npcs-vn-text" aria-live="polite"></p>
-        <button type="button" class="npcs-vn-speak" data-act="speak" aria-label="이 대사 읽어 주기" title="읽어 주기"><i class="fa-solid fa-bullhorn"></i></button>
         <i class="fa-solid fa-diamond npcs-vn-next" aria-hidden="true"></i>
       </div>
     </div>`;
@@ -136,6 +133,7 @@ export class DialogueApp extends NpcsApp {
   mainChoices() {
     const npc = this.npc, actor = this.speaker?.actor, list = [];
     if (servicesFor(npc.id).length) list.push({ label: "서비스 요청", icon: "fa-store", run: () => this.showServices() });
+    if (servicesFor(npc.id).some(s => s.type === "guild")) list.push({ label: "모험가 조합 안내", icon: "fa-shield-halved", run: () => this.guildGuide() });
     if (actor) {
       list.push({ label: "가벼운 대화", icon: "fa-comments", run: () => this.guard(() => this.chat()) });
       list.push({ label: "아이템 제공", icon: "fa-gift", run: () => this.guard(() => this.giveFlow()) });
@@ -164,6 +162,19 @@ export class DialogueApp extends NpcsApp {
     }, 400);
   }
 
+  /* ---------- 모험가 조합 안내 ---------- */
+  guildGuide() {
+    const p = this.npc.getFlag(ID, "personality");
+    const g = servicesFor(this.npc.id).find(s => s.type === "guild"), ranks = g ? ranksOf(g) : [];
+    const topics = ["intro", "potion"];
+    if (ranks.some(r => r.perk === "random")) topics.push("random");
+    if (ranks.some(r => r.perk === "choose")) topics.push("choose");
+    for (const t of ["basic", "pro", "elite"]) if (ranks.some(r => r.rescue > 0 && r.team === t)) topics.push(t);
+    const list = topics.map(t => ({ label: TOPICS[t], icon: "fa-circle-info", run: () => this.say(guildLines(t, p), [{ label: "다른 안내", icon: "fa-list", run: () => this.guildGuide() }, this.back], true) }));
+    list.push({ ...this.back, label: "돌아간다" });
+    this.say(["무엇이 궁금하십니까?"], list, true);
+  }
+
   /* ---------- 서비스 요청 ---------- */
   showServices() {
     const npc = this.npc;
@@ -176,6 +187,7 @@ export class DialogueApp extends NpcsApp {
   async chat() {
     const { npcId, actorId } = this, profile = this.profile(), seed = this.seed;
     const r = await request("talk.pick", { npcId, actorId });
+    if (r.kind === "limit") return this.showMain(limitLines(profile, seed, { pester: r.pester, attempt: r.attempt }));
     if (r.learned) this.refreshInfo();
     const ask = (built, run) => this.say(built.lines, [...built.choices.map((c, i) => ({ label: c.label, run: () => this.guard(() => run(i)) })), this.back], true);
     if (r.kind === "casual") {
@@ -337,17 +349,12 @@ export class DialogueApp extends NpcsApp {
   handlers() {
     return {
       advance: () => this.advance(),
-      speak: () => this.speak(this.full),
-      menu: el => {
-        const list = this.root.querySelector(".npcs-vn-menulist");
-        list.hidden = !list.hidden;
-        el.setAttribute("aria-expanded", String(!list.hidden));
-      },
       toggleAuto: async el => {
         const on = !game.settings.get(ID, "autoRead");
         await game.settings.set(ID, "autoRead", on);
+        el.classList.toggle("on", on);
         el.setAttribute("aria-checked", String(on));
-        el.querySelector("b").textContent = on ? "켬" : "끔";
+        el.title = `자동 읽기 ${on ? "켬" : "끔"}`;
         if (on) this.speak(this.full); else globalThis.speechSynthesis?.cancel();
       },
       choice: el => this.choiceList[Number(el.dataset.i)]?.run(),

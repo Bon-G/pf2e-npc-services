@@ -1,13 +1,12 @@
-// 희귀 상인: GM이 만든 영구 수정치 상품(금화/카르마/신용으로 구매)과 제거 물약 고정 판매
+// 희귀 상인: GM이 만든 영구 수정치 상품(금화/신용으로 구매)과 제거 물약 고정 판매
 import { ID, uid, num, fail, updateState, getActor, getPC, assertOwner, findService, flagsOf, fmtGp, toCp, levelOf, registerAction, notify, getServices, setServices, quantityOf } from "./core.js";
 import { charge } from "./impression.js";
-import { spendKarma, karmaOf } from "./faith.js";
 import { creditOf } from "./loans.js";
 import { adjustCredit } from "./loans.js";
 import { createEffect, rollTexts, deleteItems } from "./grant.js";
 import { describeOps } from "./effects.js";
 
-export const CURRENCIES = { gp: "금화(GP)", karma: "카르마", credit: "신용" };
+export const CURRENCIES = { gp: "금화(GP)", credit: "신용" };
 export const productsOf = s => (s.config.products ?? []).filter(p => p?.name);
 export const purifierOf = s => (s.config.purifier?.on ? s.config.purifier : null);
 export const pricesOf = p => Object.keys(CURRENCIES).filter(k => num(p?.[k]) > 0).map(k => ({ cur: k, amount: num(p[k]) }));
@@ -17,7 +16,6 @@ export const purifiers = pc => pc.items.filter(i => flagsOf(i).kind === "purifie
 
 async function pay(state, pc, npc, cur, amount) {
   if (cur === "gp") return charge(state, pc, npc.id, toCp(amount));
-  if (cur === "karma") { await spendKarma(state, pc, amount); return { paidCp: 0, free: "" }; }
   if (cur === "credit") {
     if (creditOf(state, pc.id, npc.id) < amount) fail(`신용이 부족합니다. (필요: ${amount})`);
     adjustCredit(state, pc.id, npc.id, -amount);
@@ -78,9 +76,9 @@ async function saveProducts({ serviceId, products, purifier }) {
   const services = getServices(), s = services.find(x => x.id === serviceId && x.type === "merchant") ?? fail("서비스를 찾을 수 없습니다.");
   s.config.products = (products ?? []).filter(p => String(p.name ?? "").trim()).map(p => ({
     id: p.id || uid(), name: String(p.name).trim(), img: p.img ?? "", desc: p.desc ?? "", effect: p.effect ?? "",
-    gp: Math.max(0, num(p.gp)), karma: Math.max(0, Math.floor(num(p.karma))), credit: Math.max(0, Math.floor(num(p.credit)))
+    gp: Math.max(0, num(p.gp)), credit: Math.max(0, Math.floor(num(p.credit)))
   }));
-  if (purifier) s.config.purifier = { on: !!purifier.on, name: purifier.name || "제거 물약", gp: Math.max(0, num(purifier.gp)), karma: Math.max(0, Math.floor(num(purifier.karma))), credit: Math.max(0, Math.floor(num(purifier.credit))) };
+  if (purifier) s.config.purifier = { on: !!purifier.on, name: purifier.name || "제거 물약", gp: Math.max(0, num(purifier.gp)), credit: Math.max(0, Math.floor(num(purifier.credit))) };
   await setServices(services);
 }
 export function registerMerchantActions() {
@@ -89,4 +87,3 @@ export function registerMerchantActions() {
   registerAction("merchant.purge", purge);
   registerAction("merchant.save", saveProducts, { gm: true });
 }
-export { karmaOf };

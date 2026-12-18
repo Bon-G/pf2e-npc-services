@@ -1,5 +1,5 @@
-import { DEFAULT_SETTINGS, defaultTemplates, TYPES } from "../data/defaults.js";
-import { defaultDeities, alignSign } from "../data/deities.js";
+import { DEFAULT_SETTINGS, defaultTemplates, TYPES, typeAvailable } from "../data/defaults.js";
+import { defaultDeities } from "../data/deities.js";
 import { defaultMessages, defaultFortuneEffects } from "../data/fortune.js";
 import { defaultCards } from "../data/harrow.js";
 
@@ -15,20 +15,15 @@ export const fail = msg => { throw new Error(msg); };
 
 /* ---------- 월드 저장소 ---------- */
 const emptyState = () => ({
-  day: 1, loans: [], rentals: [], devotion: {}, karma: {}, credit: {}, daily: {}, uncurse: {}, known: {},
+  day: 1, loans: [], rentals: [], devotion: {}, credit: {}, daily: {}, uncurse: {}, known: {},
   impression: {}, talked: {}, events: {}, errands: [], bonus: {}
 });
-/** 1.1 이하의 월드: 신앙별 카르마를 신앙도로 옮기고, 선악 카르마는 그 양수분으로 다시 계산합니다. */
+/** 1.1 이하의 월드: 신앙별 점수를 신앙도로 옮깁니다. 카르마 기록은 더 이상 쓰지 않으므로 버립니다. */
 function normalizeState(raw) {
   const s = { ...emptyState(), ...raw };
   const old = raw.karma ?? {};
-  if (raw.devotion === undefined && Object.values(old).some(v => v && typeof v === "object")) {
-    const deities = getContent().deities;
-    s.devotion = old;
-    s.karma = {};
-    for (const [actorId, map] of Object.entries(old))
-      s.karma[actorId] = clamp(Object.entries(map).reduce((sum, [id, v]) => sum + alignSign(deities.find(d => d.id === id)) * Math.max(0, v), 0), -1000, 1000);
-  }
+  if (raw.devotion === undefined && Object.values(old).some(v => v && typeof v === "object")) s.devotion = old;
+  delete s.karma;
   return s;
 }
 const defaultContent = () => ({
@@ -62,9 +57,9 @@ export const setState = v => game.settings.set(ID, "state", clone(v));
 export async function updateState(fn) { const s = getState(); const r = await fn(s); await setState(s); return r; }
 export const today = () => getState().day;
 
-export const servicesFor = npcId => getServices().filter(s => s.npcId === npcId && s.enabled !== false);
+export const servicesFor = npcId => getServices().filter(s => s.npcId === npcId && s.enabled !== false && typeAvailable(s.type));
 export const findService = (id, type) => {
-  const s = getServices().find(x => x.id === id && x.enabled !== false) ?? fail("서비스를 찾을 수 없습니다.");
+  const s = getServices().find(x => x.id === id && x.enabled !== false && typeAvailable(x.type)) ?? fail("서비스를 찾을 수 없습니다. (필요한 모듈이 꺼져 있을 수 있습니다.)");
   if (type && ![type].flat().includes(s.type)) fail("서비스 종류가 맞지 않습니다.");
   return s;
 };

@@ -64,6 +64,16 @@ async function pickChat({ npcId, actorId }, user) {
   const profile = profileFor(npc, pc);
   const deity = getDeity(npcFaith(npc));
   return updateState(state => {
+    // 같은 날 가벼운 대화는 PC마다 NPC당 정해진 횟수만 가능합니다. 넘기면 다른 대화 대신 거절·조언 대사가 나옵니다.
+    const limit = Math.max(0, Math.floor(num(cfg.chatDailyLimit, 1)));
+    const log = ((state.chatDay ??= {})[actorId] ??= {})[npcId];
+    const today = log && log.day === state.day ? log : (state.chatDay[actorId][npcId] = { day: state.day, count: 0, refused: 0 });
+    if (limit > 0 && today.count >= limit) {
+      const attempt = today.refused++;
+      const pester = attempt >= 3 || (attempt >= 1 && Math.random() < 0.4);
+      return { kind: "limit", pester, attempt };
+    }
+    today.count += 1;
     const done = talkedOf(state, actorId, npcId);
     const doneErrands = new Set(state.errands.filter(e => e.actorId === actorId && e.npcId === npcId).map(e => e.errandId));
     const kinds = ["casual"], weights = [list(cfg.chatWeights)[0] ?? 50];

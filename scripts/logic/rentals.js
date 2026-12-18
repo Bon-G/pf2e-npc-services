@@ -1,6 +1,6 @@
 import { ID, uid, num, fail, updateState, getActor, getPC, assertOwner, findService, flagsOf, fmtGp, physicalItems, priceCp, quantityOf, perOf, hasContents, itemCopy, registerAction, notify, setServices, getServices } from "./core.js";
 import { charge, consumeBonus } from "./impression.js";
-import { creditOf, gainCredit, tableRow } from "./loans.js";
+import { creditOf, gainCredit, tableRow, effectiveCredit } from "./loans.js";
 import { deleteItems } from "./grant.js";
 
 export const RARITY = ["common", "uncommon", "rare", "unique"];
@@ -10,10 +10,10 @@ export function rentalLimit(service, score) {
   const row = tableRow(service.config.creditTable, score);
   return row ? { level: num(row[1]), rarity: RARITY.includes(row[2]) ? row[2] : "common" } : null;
 }
-export function rentalOffers(service, state, actorId) {
+export function rentalOffers(service, state, actorId, score = null) {
   const npc = game.actors.get(service.npcId);
   if (!npc) return [];
-  const limit = rentalLimit(service, creditOf(state, actorId, service.npcId));
+  const limit = rentalLimit(service, score ?? creditOf(state, actorId, service.npcId));
   const chosen = new Set(service.config.items ?? []);
   return physicalItems(npc).filter(i => chosen.has(i.id)).map(item => {
     const level = Number(item.system.level?.value ?? 0);
@@ -30,10 +30,12 @@ export async function rent({ serviceId, actorId, itemId }, user) {
   assertOwner(actor, user);
   const npc = getActor(service.npcId);
   return updateState(async state => {
-    const offer = rentalOffers(service, state, actorId).find(o => o.item.id === itemId) ?? fail("대여할 수 없는 아이템입니다.");
+    const eff = effectiveCredit(state, actor, npc.id, service.config.creditTable, "rental");
+    const offer = rentalOffers(service, state, actorId, eff.boosted ? eff.score : null).find(o => o.item.id === itemId) ?? fail("대여할 수 없는 아이템입니다.");
     if (offer.stock < 1) fail("재고가 없습니다.");
     if (!offer.allowed) fail("신용이 부족합니다.");
     if (hasContents(npc, offer.item)) fail("내용물이 들어 있는 용기는 대여할 수 없습니다.");
+    if (eff.boosted) state.daily[`abadarGrade:rental:${actor.id}`] = state.day;
     const boosted = consumeBonus(state, actorId, npc.id, "upgrade");
     const fee = await charge(state, actor, npc.id, boosted ? Math.round(offer.feeCp / 2) : offer.feeCp);
     const rental = {

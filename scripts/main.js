@@ -9,13 +9,18 @@ import { registerPriestActions, registerPriestHooks } from "./logic/priest.js";
 import { registerMerchantActions } from "./logic/merchant.js";
 import { registerDevoteeActions } from "./logic/devotee.js";
 import { registerReadingActions } from "./logic/readings.js";
+import { registerForgeActions, loadForge, forgeActive } from "./logic/forge.js";
+import { paintTiers } from "./ui/tier-glow.js";
+import { registerGuildActions } from "./logic/guild.js";
+import { registerRescueHook } from "./logic/rescue.js";
+import { registerInformantActions } from "./logic/informant.js";
 import { registerAdminActions, advanceDay } from "./logic/admin.js";
 
 let ui_ = null;
 const loadUi = async () => (ui_ ??= {
   ...(await import("./ui/base.js")), ...(await import("./ui/manager.js")),
   ...(await import("./ui/service.js")), ...(await import("./ui/popup.js")), ...(await import("./ui/config-forms.js")),
-  ...(await import("./ui/dialogue.js")), ...(await import("./ui/eavesdrop.js")), ...(await import("./ui/talk-icon.js"))
+  ...(await import("./ui/dialogue.js")), ...(await import("./ui/eavesdrop.js")), ...(await import("./ui/talk-icon.js")), ...(await import("./ui/forge.js"))
 });
 
 Hooks.once("init", () => {
@@ -35,6 +40,10 @@ Hooks.once("init", () => {
   registerPriestActions();
   registerPriestHooks();
   registerReadingActions();
+  registerForgeActions();
+  registerInformantActions();
+  registerGuildActions();
+  registerRescueHook();
   registerAdminActions();
 });
 
@@ -45,11 +54,22 @@ Hooks.on("destroyToken", token => ui_?.removeTalkIcon(token));
 Hooks.on("canvasReady", () => { ui_?.syncAllTalkIcons(); ui_?.syncAllBubbles(); });
 Hooks.on("updateToken", (doc, changes) => ui_?.onTokenMoved(doc, changes));
 
+/* 창 머리의 옵션(…) 버튼: 이 모듈이 넣은 항목이 없고 '창 분리'뿐이면 숨깁니다. */
+Hooks.on("renderApplicationV2", (app, html) => {
+  try { paintTiers(app, html); } catch (err) { console.warn("pf2e-npc-services", err); }
+  const root = html instanceof HTMLElement ? html : app.element;
+  if (!root?.classList?.contains("npcs-app") && !root?.classList?.contains("npcs-dialog")) return;
+  const own = app.options?.window?.controls ?? [];
+  if (own.length) return;
+  root.querySelector('.window-header [data-action="toggleControls"]')?.classList.add("npcs-hidden");
+});
+
 Hooks.once("ready", async () => {
   if (game.system.id !== "pf2e") return ui.notifications.error("PF2e NPC Services는 pf2e 시스템 전용입니다.");
   const u = await loadUi();
   initSocket();
-  for (const [type, fn] of Object.entries(u.readingListeners)) onBroadcast(type, fn);
+  for (const [type, fn] of Object.entries({ ...u.readingListeners, ...u.forgeListeners })) onBroadcast(type, fn);
+  if (forgeActive()) loadForge(); // 대장장이 서비스: Action Forge 파일을 미리 불러 둡니다.
   u.registerEavesdrop();
   game.modules.get(ID).api = { openManager: u.openManager, openServices: u.openServiceWindow, advanceDay: days => advanceDay({ days }) };
   ui.actors?.render();
@@ -144,3 +164,6 @@ Hooks.on("renderEffectsPanel", (app, html) => {
 
 // 시트가 열려 있을 때 소지금·아이템이 바뀌면 서비스 창도 갱신합니다.
 for (const hook of ["createItem", "updateItem", "deleteItem", "updateActor"]) Hooks.on(hook, () => ui_?.refreshApps());
+
+// 구형 시트(v1)도 같은 효과를 받도록 합니다.
+for (const h of ["renderActorSheet", "renderItemSheet"]) Hooks.on(h, (app, html) => { try { paintTiers(app, html); } catch (err) { console.warn("pf2e-npc-services", err); } });

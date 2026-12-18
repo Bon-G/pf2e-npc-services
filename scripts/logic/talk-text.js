@@ -5,6 +5,8 @@ import {
   CASUAL_TOPICS, CASUAL_ASKS, CASUAL_STANCES, FAITH_ASKS, FAITH_STANCES, FAITH_TALK, GENERIC_FAITH, JOBS, TASTES,
   NEEDS, ERRANDS, ERRAND_ASKS, EVENTS, SITUATION_LINES
 } from "../data/talk-topics.js";
+import { LIMIT, PESTER } from "../data/talk-limit.js";
+import "../data/talk-extra.js";
 
 /* ---------- 도구 ---------- */
 export const hashStr = s => { let h = 2166136261; for (const c of String(s)) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
@@ -144,3 +146,26 @@ export const situationLine = (situation, seed) => {
   const list = SITUATION_LINES[situation];
   return list ? pick(list, seeded(`${seed}|situation`)) : "";
 };
+
+/* ---------- 하루 대화 제한 ---------- */
+/** 성격 대사 1개 + (직업 또는 신앙 대사 1개, 선택). 같은 날 몇 번째인지(attempt)에 따라 문장이 달라집니다. */
+export function limitLines(profile, seed, { pester = false, attempt = 0 } = {}) {
+  const rng = seeded(`${seed}|limit|${pester}|${attempt}`);
+  const set = pester ? PESTER : LIMIT, per = set.personality[profile.personality] ?? set.personality.polite;
+  const main = pester ? per : [...per.deny, ...per.ask];
+  const lines = [fill(pick(main, rng), { pc: profile.pc, d: profile.deityName })];
+  if (rng() < 0.7) {
+    const pool = [...(set.job[profile.group.id] ?? set.job.generic)];
+    const faith = profile.deityName ? set.faith : [];
+    const text = pick([...pool, ...faith], rng);
+    lines.push(fill(text, { pc: profile.pc, d: profile.deityName }));
+  }
+  return lines;
+}
+/** 한 조합(성격·직업·신앙)에서 만들 수 있는 서로 다른 문장 조합 수 */
+export function limitVariants(profile, pester = false) {
+  const set = pester ? PESTER : LIMIT, per = set.personality[profile.personality] ?? set.personality.polite;
+  const mains = pester ? per.length : per.deny.length + per.ask.length;
+  const extra = (set.job[profile.group.id] ?? set.job.generic).length + (profile.deityName ? set.faith.length : 0);
+  return mains * (1 + extra);
+}
