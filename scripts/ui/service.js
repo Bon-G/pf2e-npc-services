@@ -1,5 +1,5 @@
 // NPC를 더블클릭하면 열리는 서비스 창
-import { esc, num, fmtGp, toCp, walletCp, getState, getConfig, request, servicesFor, typeLabel, flagsOf, quantityOf, priceCp, physicalItems } from "../logic/core.js";
+import { esc, num, fmtGp, toCp, walletCp, getState, getConfig, request, servicesFor, guildSub, typeLabel, flagsOf, quantityOf, priceCp, physicalItems } from "../logic/core.js";
 import { TYPES, LOAN_KINDS } from "../data/defaults.js";
 import { UNSETTLED, STATUS, creditOf, groupOf, loanLimit, collateralCandidates, effectiveCredit, abadarFx } from "../logic/loans.js";
 import { rentalOffers, rentalLimit, RARITY_KO } from "../logic/rentals.js";
@@ -16,7 +16,7 @@ import { forgeBridge, loadForge, forgeTargets, forgeMaterials, catalystItems, ca
 import { priceFactor } from "../logic/impression.js";
 import { rotation, prerequisites, replaceable, findDedication } from "../logic/devotee.js";
 import { NpcsApp, opts, effectField, formDialog, confirmDialog } from "./base.js";
-import { membership, claimedToday, consumablePool, POTIONS, PERKS, TEAMS } from "../logic/guild.js";
+import { membership, claimedToday, consumablePool, feeCp, memberDays, wealthGp, POTIONS, PERKS, TEAMS } from "../logic/guild.js";
 import { scenesOf, enabledMethods, methodFee, INFO_METHODS, SKILLS } from "../logic/informant.js";
 import { editService, createServiceFlow, faithDialog } from "./config-forms.js";
 
@@ -233,8 +233,16 @@ export class ServiceApp extends NpcsApp {
 
 
   guildHtml(s, pc, state) {
+    const tabs = { member: "멤버십", loan: "대출", rental: "대여" };
+    if (!tabs[this.guildTab]) this.guildTab = "member";
+    const nav = `<nav class="npcs-tabs npcs-subtabs">${Object.entries(tabs).map(([k, l]) => `<button type="button" data-act="guildTab" data-tab="${k}" class="${k === this.guildTab ? "active" : ""}">${l}</button>`).join("")}</nav>`;
+    const body = this.guildTab === "loan" ? this.loanHtml(guildSub(s, "loan"), pc, state) : this.guildTab === "rental" ? this.rentalHtml(guildSub(s, "rental"), pc, state) : this.membershipHtml(s, pc, state);
+    return nav + body;
+  }
+
+  membershipHtml(s, pc, state) {
     const m = membership(s, state, pc.id), got = claimedToday(state, s, pc.id), lvl = num(pc.level ?? pc.system?.details?.level?.value, 1);
-    const r = m.rank;
+    const r = m.rank, joined = m.joined, fee = feeCp(s, pc), days = memberDays(s);
     const ladder = m.list.map((x, i) => `<li class="${i === m.index ? "on" : ""}"><strong>${i + 1}단계 · ${esc(x.name)}</strong> <small>신용 ${x.min} 이상 · ${esc(POTIONS[x.potion][2])} ${x.count}개/일${x.perk !== "none" ? ` · ${esc(PERKS[x.perk])} 1개` : ""}${x.rescue > 0 ? ` · ${esc(TEAMS[x.team] ?? "구조대")} (구조 ${x.rescue}%)` : ""}</small></li>`).join("");
     let perkHtml = "";
     if (r?.perk === "random") perkHtml = `<p><small>오늘의 추가 혜택: 레벨 ${lvl} 이하 흔한 소모품 1개가 무작위로 지급됩니다.</small></p>`;
@@ -246,11 +254,20 @@ export class ServiceApp extends NpcsApp {
         <input type="search" data-change="guildFilter" value="${esc(this.guildFilter ?? "")}" placeholder="이름으로 찾기">
         ${this.guildPool?.level === lvl ? `<select data-change="guildChoice">${opts(Object.fromEntries(list.map(e => [e.uuid, `${e.name} (Lv ${e.level})`])), this.guildChoice)}</select>` : "<small>목록을 불러오는 중…</small>"}</div>`;
     }
-    return `<p>${esc(pc.name)}의 조합 신용 <strong>${m.score}</strong> · ${r ? `<strong>${esc(r.name)}</strong>` : "조합원 아님"}${m.next ? ` <small>(다음 등급 '${esc(m.next.name)}'까지 신용 ${m.next.min - m.score})</small>` : ""}</p>
-      <div class="npcs-card"><div><strong>매일 혜택: ${r ? `${esc(POTIONS[r.potion][2])} ${r.count}개` : "체력 회복 물약"}</strong>${r?.rescue > 0 ? `<br><small>구조 대상: ${esc(TEAMS[r.team] ?? "구조대")} · 사망 시 ${r.rescue}% 확률로 부활해 이 NPC 곁으로 송환됩니다.</small>` : ""}<br><small>대출·대여를 성실히 이용해 신용을 쌓으면 등급이 오릅니다.</small></div>
-        <button type="button" data-act="guildClaim" data-id="${esc(s.id)}" ${r && !got ? "" : "disabled"}>${got ? "오늘은 받았습니다" : r ? "오늘의 혜택 받기" : "조합원이 아닙니다"}</button></div>
+    const wealth = wealthGp(s, lvl), pct = num(s.config.memberFeePct, 10);
+    const info = `<p><small>회비: 캐릭터 적정 재산 ${fmtGp(toCp(wealth))}의 ${pct}% = <b>${fmtGp(fee)}</b> / ${days}일 · 납부일에 자동 결제되며 낼 수 없으면 자동 탈퇴됩니다.</small></p>`;
+    const mem = m.joined;
+    const head = `<p>${esc(pc.name)}의 조합 신용 <strong>${m.score}</strong> · ${mem ? `<strong>${esc(r?.name ?? "등급 없음")}</strong>` : "조합원 아님"}${m.next ? ` <small>(다음 등급 '${esc(m.next.name)}'까지 신용 ${m.next.min - m.score})</small>` : ""}</p>`;
+    const ladderHtml = `<h3>멤버십 등급</h3><ul class="npcs-guild-ranks">${ladder}</ul>`;
+    if (!mem) return `${head}${info}
+      <div class="npcs-card"><div><strong>멤버십 가입</strong><br><small>가입하면 매일 회복 물약과 등급별 소모품, 사망 시 구조대의 혜택을 받습니다. 가입 시 첫 회비를 냅니다.</small></div>
+        <button type="button" data-act="guildJoin" data-id="${esc(s.id)}" ${walletCp(pc) >= fee ? "" : "disabled"}>${walletCp(pc) >= fee ? `가입 · ${fmtGp(fee)}` : "소지금 부족"}</button></div>${ladderHtml}`;
+    return `${head}${info}<p><small>다음 회비 납부: ${m.joined.dueDay}일차 (현재 ${state.day}일차)</small></p>
+      <div class="npcs-card"><div><strong>매일 혜택: ${r ? `${esc(POTIONS[r.potion][2])} ${r.count}개` : "신용이 부족해 받을 수 있는 혜택이 없습니다"}</strong>${r?.rescue > 0 ? `<br><small>구조 대상: ${esc(TEAMS[r.team] ?? "구조대")} · 사망 시 ${r.rescue}% 확률로 부활해 이 NPC 곁으로 송환됩니다.</small>` : ""}<br><small>대출·대여를 성실히 이용해 신용을 쌓으면 등급이 오릅니다.</small></div>
+        <button type="button" data-act="guildClaim" data-id="${esc(s.id)}" ${r && !got ? "" : "disabled"}>${got ? "오늘은 받았습니다" : r ? "멤버십 혜택 받기" : "혜택 없음"}</button></div>
       ${perkHtml}
-      <h3>멤버십 등급</h3><ul class="npcs-guild-ranks">${ladder}</ul>`;
+      <div class="npcs-row"><button type="button" data-act="guildLeave" data-id="${esc(s.id)}">멤버십 탈퇴</button><small>탈퇴해도 낸 회비는 돌려받지 못합니다.</small></div>
+      ${ladderHtml}`;
   }
 
   informantHtml(s, pc, state) {
@@ -332,12 +349,12 @@ export class ServiceApp extends NpcsApp {
       <div class="npcs-forge-bag">${bag.length ? bag.map(tile).join("") : '<p class="npcs-empty">강화할 수 있는 아이템(수량 1개의 무기·방어구·방패·장비)이 없습니다.</p>'}</div>
       ${catalyst ? `<p class="npcs-forge-fx">◆ ${esc(catalystOf(catalyst).label)}: ${esc(fx.secret ? "???" : fx.text)}</p>` : ""}
       ${kind === "action" && target && !materials.length ? `<p class="npcs-empty">액션이 부여된 같은 유형(${TYPE_KO[target.type] ?? target.type})의 아이템이 없습니다.</p>` : ""}
-      ${material ? `<fieldset><legend>옮길 액션</legend><div class="npcs-forge-acts">${acts.map(a => `<div class="npcs-card npcs-pick ${action?.key === a.key ? "active" : ""}"><img src="${esc(a.img || "icons/svg/aura.svg")}" alt=""><div><strong>${esc(a.name)}</strong><br><small>${esc(freqLabel(a.spec?.frequency))}${granted.some(g => g.name === a.name) ? " · 대상에 이미 있는 액션 (사용 빈도 +1회)" : " · 새로 부여"}</small></div><button type="button" data-act="smithAction" data-key="${esc(a.key)}">${action?.key === a.key ? "선택됨" : "고르기"}</button></div>`).join("")}</div></fieldset>` : ""}
+      ${material ? `<fieldset><legend>옮길 액션${acts.length > 1 ? " (하나만 선택)" : ""}</legend><div class="npcs-forge-acts">${acts.map(a => `<div class="npcs-card npcs-pick ${action?.key === a.key ? "active" : ""}"><img src="${esc(a.img || "icons/svg/aura.svg")}" alt=""><div><strong>${esc(a.name)}</strong><br><small>${esc(freqLabel(a.spec?.frequency))}${granted.some(g => g.name === a.name) ? " · 대상에 이미 있는 액션 (사용 빈도 +1회)" : " · 새로 부여"}</small></div><button type="button" data-act="smithAction" data-key="${esc(a.key)}">${action?.key === a.key ? "선택됨" : "고르기"}</button></div>`).join("")}</div></fieldset>` : ""}
       ${check && (check.ok || target) ? `<fieldset><legend>예상 결과</legend>${check.ok ? `
         <div class="npcs-forge-odds four"><span class="great"><b>${o.great}%</b>대성공</span><span><b>${o.plain}%</b>성공</span><span class="bad"><b>${o.fail}%</b>실패</span><span class="worst"><b>${o.crit}%</b>대실패</span></div>
         <ul class="npcs-forge-parts">${partRows.map(([l, v]) => `<li>${esc(l)} ${sign(v)}%p</li>`).join("")}</ul>
         <p>${preview}</p>
-        <p class="npcs-forge-fx">강화 단계 ${tierLabel(check.tier)}${check.tier >= 9 ? " → 초월 강화 시도" : ` → 성공하면 ${tierLabel(check.tier + 1)}`}${check.tier >= 6 ? ` · 실패하면 ${num(c.downgradeChance, 50)}% 확률로 단계 하락과 행동 횟수 감소` : ""}${check.blessing?.first ? " · 토라그의 축복: 오늘 첫 강화 +" + check.blessing.first + "%p" : ""}</p>
+        <p class="npcs-forge-fx">${kind !== "action" ? "강화 단계는 액션 강화로만 오르며, 이 강화는 단계에 영향을 주지 않습니다." : ""}${kind !== "action" ? "" : `강화 단계 ${tierLabel(check.tier)}`}${kind !== "action" ? "" : check.tier >= 9 ? " → 초월 강화 시도" : ` → 성공하면 ${tierLabel(check.tier + 1)}`}${kind === "action" && check.tier >= 6 ? ` · 실패하면 ${num(c.downgradeChance, 50)}% 확률로 단계 하락과 행동 횟수 감소` : ""}${check.blessing?.first ? " · 토라그의 축복: 오늘 첫 강화 +" + check.blessing.first + "%p" : ""}</p>
         <p><small>수수료 ${fmtGp(fee)} (상황·호의에 따라 달라질 수 있음)${kind === "action" && c.destroyOnCrit ? ` · 대실패하면 ${esc(target.name)}이(가) 파괴됩니다${fx.protect ? " (아바다르의 성유물이 막아 줍니다)" : ""}.` : ""}</small></p>
         <div class="npcs-row"><button type="button" data-act="smithGo" data-id="${esc(s.id)}" ${left ? "" : "disabled"}>${left ? "강화 의뢰하기" : "오늘은 더 이상 맡길 수 없습니다"}</button></div>` : `<p class="npcs-off">${esc(check.reason)}</p>`}</fieldset>` : ""}`;
   }
@@ -399,6 +416,9 @@ export class ServiceApp extends NpcsApp {
         ui.notifications.info(`${r.name}: ${r.result}`);
       }),
       guildClaim: el => this.once(el, () => request("guild.claim", { serviceId: el.dataset.id, actorId: need(), choiceUuid: this.guildChoice })),
+      guildTab: el => { this.guildTab = el.dataset.tab; this.render(); },
+      guildJoin: el => this.once(el, () => request("guild.join", { serviceId: el.dataset.id, actorId: need() })),
+      guildLeave: el => this.once(el, async () => { if (await foundry.applications.api.DialogV2.confirm({ window: { title: "멤버십 탈퇴" }, content: "<p>정말 탈퇴하시겠습니까? 낸 회비는 돌려받지 못하고, 다시 가입하려면 회비를 새로 내야 합니다.</p>", rejectClose: false })) return request("guild.leave", { serviceId: el.dataset.id, actorId: need() }); }),
       guildFilter: el => { this.guildFilter = el.value; this.render(); },
       guildChoice: el => { this.guildChoice = el.value; },
       infoMethod: el => { this.infoMethod = el.dataset.kind; this.render(); },
@@ -522,7 +542,7 @@ export class ServiceApp extends NpcsApp {
   bindForgeDrag(content) {
     const slots = content.querySelectorAll("[data-slot]");
     if (!slots.length) return;
-    const assign = (slotName, id) => {
+    const assign = async (slotName, id) => {
       const pc = this.pc;
       if (!pc || !id) return;
       const kind = this.smithKind;
@@ -534,7 +554,20 @@ export class ServiceApp extends NpcsApp {
         if (kind !== "action") return ui.notifications.warn("이 강화에는 재료가 필요 없습니다.");
         if (!target) return ui.notifications.warn("강화 대상을 먼저 놓으세요.");
         if (!forgeMaterials(pc, target).some(i => i.id === id)) return ui.notifications.warn(`재료는 대상과 같은 유형(${TYPE_KO[target.type] ?? target.type})이며 액션이 부여된 다른 아이템이어야 합니다.`);
-        this.smithMaterial = id; this.smithAction = "";
+        const mat = pc.items.get(id), list = actionsOf(mat);
+        let key = list[0]?.key ?? "";
+        if (list.length > 1) {
+          // 활성화 행동이 여러 개인 재료는 그중 '하나만' 골라 등록합니다. (창을 닫으면 등록되지 않음)
+          const grantedNames = grantsOn(target).map(g => g.name);
+          key = await foundry.applications.api.DialogV2.wait({
+            window: { title: `${mat.name}: 부여할 액션 선택` },
+            content: `<p>이 재료에는 활성화 행동이 ${list.length}개 있습니다. <strong>그중 하나만</strong> 골라 등록하세요. (재료는 강화 후 모두 사라집니다)</p>`,
+            buttons: list.map(a => ({ action: a.key, label: `${a.name} (${freqLabel(a.spec?.frequency)})${grantedNames.includes(a.name) ? " · 사용 빈도 +1회" : ""}`, icon: "fa-solid fa-bolt" })),
+            rejectClose: false, close: () => null
+          });
+          if (!key || !list.some(a => a.key === key)) return;
+        }
+        this.smithMaterial = id; this.smithAction = key;
       } else {
         if (!catalystItems(pc).some(i => i.id === id)) return ui.notifications.warn("촉매로 쓸 수 있는 아이템이 아닙니다. (○○급 촉매 또는 성유물 촉매)");
         this.smithCatalyst = id;

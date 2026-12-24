@@ -69,8 +69,9 @@ export async function giveBack(state, rental, early) {
     else {
       const [restored] = await npc.createEmbeddedDocuments("Item", [{ ...itemCopy(item, remaining), name: rental.itemName }]);
       const services = getServices();
-      const s = services.find(x => x.id === rental.serviceId);
-      if (s) { s.config.items = [...(s.config.items ?? []), restored.id]; await setServices(services); }
+      const s = services.find(x => x.id === rental.serviceId || (x.aliases ?? []).includes(rental.serviceId));
+      const key = s?.type === "guild" ? "rental_items" : "items";
+      if (s) { s.config[key] = [...(s.config[key] ?? []), restored.id]; await setServices(services); }
     }
   }
   if (item) await deleteItems(actor, [item]);

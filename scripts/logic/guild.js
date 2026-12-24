@@ -1,6 +1,7 @@
 // 모험가 조합 멤버십: 신용 점수에 따라 등급이 정해지고, 등급 혜택으로 매일 체력 회복 물약을 받습니다.
-import { ID, num, rows, fail, updateState, getActor, getPC, assertOwner, findService, registerAction, notify, getState } from "./core.js";
+import { ID, num, rows, fail, updateState, getActor, getPC, assertOwner, findService, registerAction, notify, getState, getServices, toCp, fmtGp, walletCp, takeCp, levelOf } from "./core.js";
 import { creditOf, groupOf, tableRow } from "./loans.js";
+import { WEALTH_TABLE } from "../data/defaults.js";
 
 const PACK = "pf2e.equipment-srd";
 export const POTIONS = {
@@ -22,11 +23,26 @@ export function ranksOf(service) {
     team: TEAMS[String(r[5] ?? "").trim()] ? String(r[5]).trim() : "", perk: PERKS[String(r[6] ?? "").trim()] ? String(r[6]).trim() : "none"
   })).sort((a, b) => a.min - b.min);
 }
+export const memberKey = service => groupOf(service.npcId) || service.npcId;
+export const memberOf = (state, service, actorId) => state.members?.[memberKey(service)]?.[actorId] ?? null;
+export const memberDays = service => Math.max(1, Math.floor(num(service.config.memberDays, 30)));
+/** 캐릭터 레벨의 적정 재산(GP) */
+export function wealthGp(service, level) {
+  const t = rows(service.config.wealthTable ?? WEALTH_TABLE).map(r => [num(r[0]), num(r[1])]).sort((a, b) => a[0] - b[0]);
+  let gp = t[0]?.[1] ?? 0;
+  for (const [lv, v] of t) if (level >= lv) gp = v;
+  return gp;
+}
+/** 30일(설정) 회비: 캐릭터 개인 적정 재산의 일정 비율 */
+export const feeCp = (service, actor) => toCp(wealthGp(service, levelOf(actor)) * Math.max(0, num(service.config.memberFeePct, 10)) / 100);
+
 export function membership(service, state, actorId) {
   const score = creditOf(state, actorId, service.npcId);
   const list = ranksOf(service);
+  const joined = memberOf(state, service, actorId);
   let idx = -1; list.forEach((r, i) => { if (score >= r.min) idx = i; });
-  return { score, rank: list[idx] ?? null, next: list[idx + 1] ?? null, index: idx, list };
+  const rank = joined ? list[idx] ?? null : null;
+  return { score, joined, rank, next: list[idx + 1] ?? null, index: idx, list, ladderRank: list[idx] ?? null };
 }
 export const claimKey = (service, actorId) => `guild:${groupOf(service.npcId) || service.npcId}:${actorId}`;
 export const claimedToday = (state, service, actorId) => state.daily[claimKey(service, actorId)] === state.day;
@@ -81,7 +97,8 @@ async function claim({ serviceId, actorId, choiceUuid }, user) {
   const npc = getActor(service.npcId);
   return updateState(async state => {
     const m = membership(service, state, actorId);
-    if (!m.rank) fail("조합원이 아닙니다. 조합의 신용이 필요합니다.");
+    if (!m.joined) fail("조합원이 아닙니다. 먼저 멤버십에 가입하세요.");
+    if (!m.rank) fail("조합 신용이 부족해 받을 수 있는 혜택이 없습니다.");
     if (claimedToday(state, service, actorId)) fail("오늘의 혜택은 이미 받았습니다.");
     let perkDoc = null;
     if (m.rank.perk !== "none") {
@@ -97,4 +114,50 @@ async function claim({ serviceId, actorId, choiceUuid }, user) {
     return { rank: m.rank.name, potion: potion?.name ?? POTIONS[m.rank.potion][2], count: m.rank.count, perk: perk?.name ?? "" };
   });
 }
-export function registerGuildActions() { registerAction("guild.claim", claim); }
+async function join({ serviceId, actorId }, user) {
+  const service = findService(serviceId, "guild");
+  const pc = getPC(actorId);
+  assertOwner(pc, user);
+  const npc = getActor(service.npcId);
+  return updateState(async state => {
+    if (memberOf(state, service, actorId)) fail("이미 가입되어 있습니다.");
+    const fee = feeCp(service, pc);
+    if (walletCp(pc) < fee) fail(`가입비가 부족합니다. (필요 ${fmtGp(fee)})`);
+    if (fee > 0) await takeCp(pc, fee);
+    (state.members[memberKey(service)] ??= {})[actorId] = { since: state.day, dueDay: state.day + memberDays(service) };
+    await notify(pc, "모험가 조합 가입", [`${pc.name}: ${npc.name}의 조합에 가입했습니다. 회비 ${fmtGp(fee)} (${memberDays(service)}일마다 갱신)`]);
+    return { fee, dueDay: state.day + memberDays(service) };
+  });
+}
+async function leave({ serviceId, actorId }, user) {
+  const service = findService(serviceId, "guild");
+  const pc = getPC(actorId);
+  assertOwner(pc, user);
+  return updateState(async state => {
+    if (!memberOf(state, service, actorId)) fail("가입되어 있지 않습니다.");
+    delete state.members[memberKey(service)][actorId];
+    await notify(pc, "모험가 조합 탈퇴", [`${pc.name}: 조합을 탈퇴했습니다. 낸 회비는 돌려받을 수 없습니다.`]);
+    return true;
+  });
+}
+/** 하루가 지날 때: 납부일이 된 회원의 회비를 자동으로 받고, 낼 수 없으면 탈퇴시킵니다. */
+export async function collectDues(state, events = []) {
+  for (const [key, members] of Object.entries(state.members ?? {})) {
+    const service = getServices().find(s => s.type === "guild" && memberKey(s) === key);
+    for (const [actorId, m] of Object.entries(members)) {
+      const pc = game.actors.get(actorId);
+      if (!pc || !service) { delete members[actorId]; continue; }
+      if (state.day < m.dueDay) continue;
+      const fee = feeCp(service, pc);
+      if (walletCp(pc) >= fee) {
+        if (fee > 0) await takeCp(pc, fee);
+        m.dueDay += memberDays(service);
+        events.push({ actor: pc, text: `${pc.name}: 조합 회비 ${fmtGp(fee)}를 납부했습니다. (다음 납부 ${m.dueDay}일차)` });
+      } else {
+        delete members[actorId];
+        events.push({ actor: pc, text: `${pc.name}: 회비(${fmtGp(fee)})를 내지 못해 모험가 조합에서 자동 탈퇴되었습니다.` });
+      }
+    }
+  }
+}
+export function registerGuildActions() { registerAction("guild.claim", claim); registerAction("guild.join", join); registerAction("guild.leave", leave); }

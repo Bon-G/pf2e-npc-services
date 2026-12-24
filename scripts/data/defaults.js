@@ -1,8 +1,8 @@
 export const TYPES = {
-  loan: { label: "대출 (모험가 조합)", icon: "fa-sack-dollar" },
-  rental: { label: "대여 (모험가 조합)", icon: "fa-box-open" },
-  blessing: { label: "축복 (해주 포함)", icon: "fa-hands-praying" },
-  uncurse: { label: "저주 해주 전용", icon: "fa-hand-sparkles" },
+  loan: { label: "대출 (모험가 조합에 통합)", icon: "fa-sack-dollar", hidden: true },
+  rental: { label: "대여 (모험가 조합에 통합)", icon: "fa-box-open", hidden: true },
+  blessing: { label: "사제 (축복·저주 해주·개종)", icon: "fa-hands-praying" },
+  uncurse: { label: "저주 해주 (사제에 통합)", icon: "fa-hand-sparkles", hidden: true },
   fortune: { label: "운세", icon: "fa-eye" },
   harrow: { label: "해로우 카드", icon: "fa-clone" },
   mage: { label: "마법사 (주문 걸기·가르치기)", icon: "fa-hat-wizard" },
@@ -10,12 +10,12 @@ export const TYPES = {
   merchant: { label: "희귀 상인 (영구 수정치·제거 물약)", icon: "fa-gem" },
   devotee: { label: "헌신자 (헌신 피트 교습)", icon: "fa-graduation-cap" },
   informant: { label: "정보상 (소문·정보)", icon: "fa-user-secret" },
-  guild: { label: "모험가 조합 (신용 멤버십)", icon: "fa-id-card" },
+  guild: { label: "모험가 조합 (대출·대여·멤버십)", icon: "fa-id-card" },
   smith: { label: "대장장이 (강화)", icon: "fa-hammer", requires: "pf2e-action-forge" }
 };
 /** 다른 모듈이 필요한 서비스는 그 모듈이 켜져 있을 때만 쓸 수 있습니다. */
 export const typeAvailable = t => { const r = TYPES[t]?.requires; return !r || !!globalThis.game?.modules?.get(r)?.active; };
-export const availableTypes = () => Object.fromEntries(Object.entries(TYPES).filter(([k]) => typeAvailable(k)));
+export const availableTypes = () => Object.fromEntries(Object.entries(TYPES).filter(([k, v]) => !v.hidden && typeAvailable(k)));
 export const TRADITIONS = { any: "제한 없음", arcane: "비전", divine: "신성", occult: "오컬트", primal: "원시" };
 export const RARITY_LIMITS = { common: "일반만", uncommon: "비범까지", rare: "희귀까지" };
 export const LOAN_KINDS = { normal: "일반 대출", collateral: "담보 대출", credit: "신용 대출" };
@@ -103,18 +103,22 @@ export const SERVICE_FIELDS = {
     ["catalystLevelPenalty", "재료 레벨 1당 감소(%p)", "number"],
     ["overLevelPenalty", "재료가 대상보다 높은 레벨일 때, 차이 1당 추가 감소(%p)", "number"],
     ["h", "성공률 (조정·내구도·경도)"],
-    ["statBase", "기본 성공률(%)", "number", "성공률 = 기본 + NPC 레벨 보정 - 아이템 레벨 감점 + 촉매"],
+    ["statBase", "기본 성공률(%)", "number", "조정·내구도·경도 강화 전용. 액션 강화·강화 단계와 별개이며 훨씬 쉽습니다. 성공률 = 기본 + NPC 레벨 보정 - 아이템 레벨 감점 + 촉매"],
     ["statLevelPenalty", "아이템 레벨 1당 감소(%p)", "number"],
     ["minChance", "최소 성공률(%)", "number"], ["maxChance", "최대 성공률(%)", "number"],
     ["h", "대성공·실패"],
     ["greatChance", "성공 중 대성공 확률(%p)", "number", "전체 굴림에서 대성공이 나올 확률입니다. 대성공: 피해 +1(무기), 액션 횟수 +1 추가, 낮은 효과 DC를 캐릭터 DC로, 내구도 증가 등"],
     ["durabilityPct", "내구도 증감 비율(%)", "number"],
     ["critShare", "실패 중 대실패 비율(%)", "number", "실패 확률 중 이 비율이 대실패가 됩니다."],
-    ["tierPenalty", "강화 단계당 성공률 감점(%p)", "number", "3단계(보라)부터 단계마다 이만큼 성공률이 내려갑니다. (9단계면 7단계분)"],
+    ["tierPenalty", "강화 단계당 성공률 감점(%p, 액션 강화만)", "number", "3단계(보라)부터 단계마다 이만큼 성공률이 내려갑니다. (9단계면 7단계분)"],
     ["downgradeChance", "강화 단계 하락 확률(%)", "number", "6단계(초록)에서 7단계로 가려다 실패한 경우를 포함해, 6단계 이상 아이템이 실패·대실패하면 이 확률로 단계가 1 내려가고 부여된 행동 하나의 횟수가 1 줄어듭니다(0이 되면 행동 제거)."],
     ["destroyOnCrit", "(액션 부여) 대실패 시 대상 아이템 파괴", "check", "끄면 대실패도 재료만 잃습니다. 조정·내구도·경도 대실패는 수치만 감소하며 파괴되지 않습니다."],
     ["h", "비용"],
-    ["feeBase", "기본 수수료(GP)", "number"], ["feePerLevel", "재료(조정류는 대상) 레벨당 수수료(GP)", "number"],
+    ["feeActionPct", "액션 강화 수수료(아이템 가치의 %)", "number", "대상 아이템의 가치를 기준으로 합니다."],
+    ["feeTunePct", "아이템 조정 수수료(아이템 가치의 %)", "number"],
+    ["feeDuraPct", "내구도 강화 수수료(아이템 가치의 %)", "number"],
+    ["feeHardPct", "경도 강화 수수료(아이템 가치의 %)", "number"],
+    ["tierValuePct", "강화 단계당 아이템 가치 증가(%)", "number", "액션 강화로 오른 단계마다 아이템 가치를 이만큼(%) 더 높게 쳐서 수수료를 계산합니다. (1단계 기준, 3단계면 2단계분)"],
     ["dailyLimit", "PC당 하루 강화 횟수", "number", "0이면 제한 없음"],
     ["h", "이스터에그(%)"],
     ["miracleChance", "기적의 빛 확률", "number", "망치질 한 번에 눈부신 빛이 나며 확률과 상관없이 성공합니다."],
@@ -155,7 +159,7 @@ export const DEFAULT_CONFIGS = {
   blessing: {
     free: true, allowOwn: true, paid: "15,60,200,700", paidDays: 1, extendPrice: 5, offering: true,
     offeringTable: "0:2:0\n10:3:5\n100:4:15\n1000:5:30", paidRelicChance: 3, relicWeights: "80,15,4,1",
-    uncurse: true, uncurseBonus: 0, uncurseFixed: -1, uncurseCostPct: 100, convert: false, convertPrice: 100
+    uncurse: true, uncurseBonus: 0, uncurseFixed: -1, uncurseCostPct: 100, convert: true, convertPrice: 100
   },
   uncurse: { uncurseBonus: 0, uncurseFixed: -1, uncurseCostPct: 100 },
   fortune: { price: 1, changePrice: 5, effectChance: 30, days: 1, game: "crystal" },
@@ -163,7 +167,7 @@ export const DEFAULT_CONFIGS = {
   adventurer: { count: 3, minRarity: "uncommon" },
   guild: { ranks: "0:신입 모험가:minor:1:10:basic:none\n25:정식 모험가:lesser:1:10:basic:random\n50:숙련 모험가:moderate:2:20:pro:random\n150:정예 모험가:greater:2:20:pro:choose\n400:영웅 모험가:major:3:25:elite:choose" },
   informant: { scenes: "[]", includeHidden: true, includeNotes: true, newsOn: true, feeNews: 5, tavernOn: true, feeTavern: 2, alleyOn: true, feeAlley: 15, fortuneChance: 10, goodShare: 50, dailyLimit: 3 },
-  smith: { baseChance: 80, npcLevelBonus: 1, perActionPenalty: 12, catalystLevelPenalty: 2, overLevelPenalty: 6, minChance: 5, maxChance: 95, critShare: 25, destroyOnCrit: true, feeBase: 10, feePerLevel: 5, dailyLimit: 3, miracleChance: 3, frenzyChance: 1, hammerEggChance: 15, failEggChance: 20, kindAction: true, kindTune: true, kindDura: true, kindHard: true, tierPenalty: 5, downgradeChance: 50, statBase: 85, statLevelPenalty: 4, greatChance: 8, durabilityPct: 10 },
+  smith: { baseChance: 80, npcLevelBonus: 1, perActionPenalty: 12, catalystLevelPenalty: 2, overLevelPenalty: 6, minChance: 5, maxChance: 95, critShare: 25, destroyOnCrit: true, feeActionPct: 20, feeTunePct: 50, feeDuraPct: 10, feeHardPct: 50, tierValuePct: 20, dailyLimit: 3, miracleChance: 3, frenzyChance: 1, hammerEggChance: 15, failEggChance: 20, kindAction: true, kindTune: true, kindDura: true, kindHard: true, tierPenalty: 5, downgradeChance: 50, statBase: 95, statLevelPenalty: 2, greatChance: 8, durabilityPct: 10 },
   merchant: { perPc: 1, products: [], purifier: { on: true, name: "제거 물약", gp: 300, credit: 0 } },
   devotee: { pool: "", rotateDays: 7, priceGp: 500, minLevel: 2, minAbility: "", minSkill: "", faith: "" },
   harrow: { price: 5, perDay: 1, draw: 1, applyAll: false, major: true, minor: false, custom: false, days: 1, secret: false }
@@ -232,8 +236,25 @@ export const DEFAULT_SETTINGS = {
 };
 
 export const defaultTemplates = () => [
-  ...Object.keys(TYPES).map(type => ({
-    id: `default-${type}`, type, name: `기본 ${TYPES[type].label}`, config: structuredClone(DEFAULT_CONFIGS[type]), builtin: true
+  ...Object.keys(TYPES).filter(type => !TYPES[type].hidden).map(type => ({
+    id: `default-${type}`, type, name: `기본 ${TYPES[type].label.replace(/ \(.*\)$/, "")}`, config: structuredClone(DEFAULT_CONFIGS[type]), builtin: true
   })),
-  { id: "default-priest", type: "blessing", name: "기본 사제 (축복 + 신앙 변경)", config: { ...structuredClone(DEFAULT_CONFIGS.blessing), uncurse: true, convert: true }, builtin: true }
+]; 
+
+/* ---------- 모험가 조합: 대출·대여·멤버십을 한 서비스로 묶습니다 ---------- */
+export const GUILD_SUB = { loan: "loan_", rental: "rental_" };
+const prefixed = (type, title) => [["h", title], ...SERVICE_FIELDS[type].map(([k, label, ...rest]) => [GUILD_SUB[type] + k, label, ...rest])];
+const prefixedDefaults = type => Object.fromEntries(Object.entries(DEFAULT_CONFIGS[type]).map(([k, v]) => [GUILD_SUB[type] + k, structuredClone(v)]));
+/** 적정 재산: PF2e 캐릭터 레벨별 총 재산(GP) */
+export const WEALTH_TABLE = "1:175\n2:300\n3:500\n4:850\n5:1350\n6:2000\n7:2900\n8:4000\n9:5700\n10:8000\n11:11500\n12:16500\n13:25000\n14:36500\n15:54500\n16:82500\n17:128000\n18:208000\n19:355000\n20:490000";
+const guildRanks = DEFAULT_CONFIGS.guild.ranks;
+SERVICE_FIELDS.guild = [
+  ["h", "멤버십"],
+  ["memberFeePct", "회비(캐릭터 적정 재산의 %)", "number", "가입할 때와 기간이 끝날 때마다 캐릭터 개인의 적정 재산(레벨별 표) 중 이 비율을 냅니다. 낼 수 없으면 자동 탈퇴됩니다."],
+  ["memberDays", "회비 납부 주기(일)", "number"],
+  ["wealthTable", "레벨별 적정 재산표(GP)", "area", "한 줄에 '레벨:GP'"],
+  ["ranks", "신용 등급표", "area", "한 줄에 '필요신용:등급명:물약(minor|lesser|moderate|greater|major):물약 수(1~3):구조확률%:구조대(basic|pro|elite):소모품 혜택(none|random|choose)'"],
+  ...prefixed("loan", "대출"),
+  ...prefixed("rental", "대여")
 ];
+DEFAULT_CONFIGS.guild = { memberFeePct: 10, memberDays: 30, wealthTable: WEALTH_TABLE, ranks: guildRanks, ...prefixedDefaults("loan"), ...prefixedDefaults("rental"), rental_items: [] };

@@ -3,6 +3,7 @@ import { ID, uid, clone, num, fail, getState, setState, updateState, getConfig, 
 import { TYPES, DEFAULT_CONFIGS } from "../data/defaults.js";
 import { defaultLoan, restoreWaived } from "./loans.js";
 import { giveBack } from "./rentals.js";
+import { collectDues } from "./guild.js";
 import { getDeity, curseTier, applyCurse } from "./faith.js";
 import { deleteItems } from "./grant.js";
 
@@ -26,6 +27,7 @@ export async function advanceDay({ days = 1 } = {}) {
       });
     }
     await attempt("아바다르 가호 해제", () => restoreWaived(state));
+    await attempt("조합 회비", () => collectDues(state, events));
     for (const loan of state.loans.filter(l => l.status === "active" && state.day > l.dueDay))
       await attempt(`${loan.actorName} 대출`, async () => { const r = await defaultLoan(state, loan); if (r) events.push(r); });
     for (const rental of state.rentals.filter(r => r.status === "active" && state.day >= r.dueDay))
@@ -61,6 +63,7 @@ export function newService(npcId, templateId, type) {
   const template = getContent().templates.find(t => t.id === templateId && t.type === type);
   const config = { ...clone(DEFAULT_CONFIGS[type]), ...clone(template?.config ?? {}) };
   if (type === "rental") config.items ??= [];
+  if (type === "guild") config.rental_items ??= [];
   return { id: uid(), npcId, type, name: typeLabel(type), enabled: true, config };
 }
 
@@ -85,10 +88,12 @@ async function copyService({ id, npcId }) {
   const npc = getActor(npcId);
   const copy = { ...clone(source), id: uid(), npcId, npcName: npc.name };
   // 대여 목록은 NPC마다 소지품이 다르므로, 이름이 같은 아이템만 다시 연결합니다.
-  if (copy.type === "rental" && npcId !== source.npcId) {
+  if ((copy.type === "rental" || copy.type === "guild") && npcId !== source.npcId) {
+    const key = copy.type === "guild" ? "rental_items" : "items";
     const from = game.actors.get(source.npcId);
-    const names = new Set((source.config.items ?? []).map(i => from?.items.get(i)?.name).filter(Boolean));
-    copy.config.items = npc.items.filter(i => names.has(i.name)).map(i => i.id);
+    const names = new Set((source.config[key] ?? []).map(i => from?.items.get(i)?.name).filter(Boolean));
+    copy.config[key] = npc.items.filter(i => names.has(i.name)).map(i => i.id);
+    delete copy.aliases;
   }
   if (copy.type === "blessing" && !npc.getFlag(ID, "faith")) {
     const faith = game.actors.get(source.npcId)?.getFlag(ID, "faith");
@@ -103,7 +108,7 @@ export function exportData({ records = false } = {}) {
     const npc = game.actors.get(s.npcId);
     return {
       ...s, npcName: npc?.name ?? s.npcName, faith: npc?.getFlag(ID, "faith") ?? "", group: npc?.getFlag(ID, "group") ?? "",
-      itemNames: s.type === "rental" ? (s.config.items ?? []).map(i => npc?.items.get(i)?.name).filter(Boolean) : undefined
+      itemNames: s.type === "rental" || s.type === "guild" ? (s.config[s.type === "guild" ? "rental_items" : "items"] ?? []).map(i => npc?.items.get(i)?.name).filter(Boolean) : undefined
     };
   });
   return { module: ID, version: 1, config: getConfig(), content: getContent(), services, state: records ? getState() : undefined };
@@ -128,8 +133,8 @@ async function importData({ data, mode, records }) {
     let npc = game.actors.get(service.npcId);
     if (!npc || (service.npcName && npc.name !== service.npcName)) npc = game.actors.find(a => a.type === "npc" && a.name === service.npcName) ?? npc;
     if (!npc) { skipped.push(service.npcName ?? service.id); continue; }
-    if (service.type === "rental" && npc.id !== service.npcId)
-      service.config.items = npc.items.filter(i => itemNames?.includes(i.name)).map(i => i.id);
+    if ((service.type === "rental" || service.type === "guild") && npc.id !== service.npcId)
+      service.config[service.type === "guild" ? "rental_items" : "items"] = npc.items.filter(i => itemNames?.includes(i.name)).map(i => i.id);
     service.npcId = npc.id;
     if (faith) await npc.setFlag(ID, "faith", faith);
     if (group) await npc.setFlag(ID, "group", group);
@@ -165,4 +170,30 @@ export function registerAdminActions() {
   }, { gm: true });
   registerAction("admin.import", importData, { gm: true });
   registerAction("admin.setDay", ({ day }) => updateState(s => { s.day = Math.max(1, Math.floor(num(day, s.day))); }), { gm: true });
+}
+
+/** 예전의 대출·대여 서비스를 같은 NPC의 모험가 조합 서비스로 합칩니다. (여러 번 실행해도 안전) */
+export async function migrateGuild() {
+  const services = getServices();
+  if (!services.some(s => s.type === "loan" || s.type === "rental")) return false;
+  const out = [];
+  const byNpc = new Map();
+  for (const s of services) {
+    if (s.type !== "loan" && s.type !== "rental") { out.push(s); continue; }
+    if (!byNpc.has(s.npcId)) byNpc.set(s.npcId, []);
+    byNpc.get(s.npcId).push(s);
+  }
+  for (const [npcId, olds] of byNpc) {
+    let guild = out.find(s => s.type === "guild" && s.npcId === npcId);
+    if (!guild) { guild = { id: uid(), npcId, type: "guild", name: typeLabel("guild").replace(/ \(.*\)$/, ""), enabled: true, npcName: olds[0].npcName, config: clone(DEFAULT_CONFIGS.guild) }; out.push(guild); }
+    guild.aliases ??= [];
+    for (const old of olds) {
+      const pre = old.type === "loan" ? "loan_" : "rental_";
+      for (const [k, v] of Object.entries(old.config ?? {})) guild.config[pre + k] = clone(v);
+      guild.aliases.push(old.id);
+      if (old.enabled === false) guild.config[`${pre}disabled`] = true;
+    }
+  }
+  await setServices(out);
+  return true;
 }

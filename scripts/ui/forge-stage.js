@@ -228,7 +228,7 @@ export function playForge(root, session, { onDone } = {}) {
     const good = outcome === "success" || outcome === "critsuccess";
     const show = () => {
       result.hidden = false;
-      const ti = session.tierAfter >= 2 && !session.destroyed ? tierInfo(session.tierAfter) : null;
+      const ti = session.kind === "action" && session.tierAfter >= 2 && !session.destroyed ? tierInfo(session.tierAfter) : null;
       if (ti?.color) { const im = $(".npcs-forge-item"); if (im) im.style.filter = `drop-shadow(0 0 8px ${ti.color}) drop-shadow(0 0 20px ${ti.color})`; }
       result.className = `npcs-forge-result ${outcome}`;
       const o = session.odds ?? {};

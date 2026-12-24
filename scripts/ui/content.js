@@ -96,7 +96,7 @@ async function editRelic(deityId, relic) {
 async function editTemplate(template) {
   let type = template.type;
   if (!type) {
-    const picked = await formDialog("템플릿 종류", field(["type", "서비스 종류", "select", "", Object.fromEntries(Object.entries(availableTypes()).map(([k, v]) => [k, v.label]))], "loan"), { ok: "다음" });
+    const picked = await formDialog("템플릿 종류", field(["type", "서비스 종류", "select", "", Object.fromEntries(Object.entries(availableTypes()).map(([k, v]) => [k, v.label]))], Object.keys(availableTypes())[0]), { ok: "다음" });
     if (!picked) return;
     type = picked.type;
   }

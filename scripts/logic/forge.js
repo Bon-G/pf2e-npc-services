@@ -2,7 +2,7 @@
 // 촉매(선택): 확률에 영향을 주는 아이템. 등급 촉매와 창조 신앙(아바다르·셸린·토라그) 성유물 촉매가 있습니다.
 // - 대상 장비에 같은 액션이 없으면 새로 부여하고, 이미 있으면 사용 빈도의 횟수를 1회 늘립니다(n분당 n회 → n분당 n+1회).
 // - Action Forge는 공개 API가 부족해서 scripts/grants.js·spec.js·requirements.js·describe.js를 직접 불러 씁니다(구조가 바뀌면 깨질 수 있습니다).
-import { getState, ID, num, clamp, fail, updateState, getActor, getPC, assertOwner, findService, flagsOf, levelOf, toCp, fmtGp, quantityOf, registerAction, notify, broadcast, uid, ownerIds, physicalItems } from "./core.js";
+import { getState, ID, num, priceCp, clamp, fail, updateState, getActor, getPC, assertOwner, findService, flagsOf, levelOf, toCp, fmtGp, quantityOf, registerAction, notify, broadcast, uid, ownerIds, physicalItems } from "./core.js";
 import { charge, useImpression } from "./impression.js";
 import { levelOfItem } from "./adventurer.js";
 import { FORGE_TIMING, FORGE_TOTAL_MS, forgeTotalMs } from "../data/forge-timing.js";
@@ -109,10 +109,11 @@ export function forgeOdds(service, npc, target, material, sel = {}) {
   const fx = { ...cfx, protect: cfx.protect || !!bl.protect, transcend: cfx.transcend || !!bl.transcend };
   const tl = levelOfItem(target), ml = material ? levelOfItem(material) : 0, over = Math.max(0, ml - tl);
   const count = kind === "action" ? grantsOn(target).length : 0;
-  const tierPen = -num(c.tierPenalty, 5) * Math.max(0, tierOf(target) - 2); // 강화 단계가 높을수록 성공이 어려워짐
+  // 강화 단계는 '액션 부여'에서만 오르므로, 단계 감점도 액션 부여에만 적용합니다. 조정·내구도·경도는 별개의 쉬운 확률입니다.
+  const tierPen = -num(c.tierPenalty, 5) * Math.max(0, tierOf(target) - 2);
   const parts = kind === "action"
     ? { base: num(c.baseChance, 80), npc: num(c.npcLevelBonus) * levelOf(npc), actions: -num(c.perActionPenalty) * count, material: -num(c.catalystLevelPenalty) * ml, over: -num(c.overLevelPenalty) * over, tool: fx.bonus, blessing: num(bl.first), tier: tierPen }
-    : { base: num(c.statBase, 85), npc: num(c.npcLevelBonus) * levelOf(npc), item: -num(c.statLevelPenalty, 4) * tl, tool: fx.bonus, blessing: num(bl.first), tier: tierPen };
+    : { base: num(c.statBase, 95), npc: num(c.npcLevelBonus) * levelOf(npc), item: -num(c.statLevelPenalty, 2) * tl, tool: fx.bonus, blessing: num(bl.first) };
   const raw = Object.values(parts).reduce((a, b) => a + b, 0);
   const lo = clamp(num(c.minChance, 5), 0, 100), hi = clamp(num(c.maxChance, 95), lo, 100);
   const success = fx.sure ? 100 : Math.round(clamp(raw, lo, hi) * 10) / 10;
@@ -121,7 +122,14 @@ export function forgeOdds(service, npc, target, material, sel = {}) {
   const crit = Math.round(failure * clamp(num(c.critShare, 25), 0, 100) / 100 * 10) / 10;
   return { success, great, plain: Math.round((success - great) * 10) / 10, fail: Math.round((failure - crit) * 10) / 10, crit, parts, count, targetLevel: tl, materialLevel: ml, over, fx, kind };
 }
-export const forgeFeeCp = (service, item) => toCp(num(service.config.feeBase) + num(service.config.feePerLevel) * levelOfItem(item));
+const FEE_KEY = { action: ["feeActionPct", 20], tune: ["feeTunePct", 50], dura: ["feeDuraPct", 10], hard: ["feeHardPct", 50] };
+/** 강화 단계 1당 아이템 가치를 이만큼(%) 더 높게 쳐 줍니다. (1단계 기준) */
+export const tierValueMult = (service, item) => 1 + Math.max(0, num(service.config.tierValuePct, 20)) / 100 * Math.max(0, tierOf(item) - 1);
+/** 수수료 = 대상 아이템 가치(강화 단계에 따라 증가) × 강화 종류별 비율 */
+export const forgeFeeCp = (service, item, kind = "action") => {
+  const [key, def] = FEE_KEY[kind] ?? FEE_KEY.action;
+  return Math.round(priceCp(item, 1) * tierValueMult(service, item) * Math.max(0, num(service.config[key], def)) / 100);
+};
 
 /** 선택한 조합이 가능한지와 결과 미리보기. sel: { kind, targetId, materialId, catalystId, actionKey } */
 export function forgeCheck(service, npc, pc, sel) {
@@ -136,12 +144,12 @@ export function forgeCheck(service, npc, pc, sel) {
     if (!catalystOf(catalyst) || lockedItem(catalyst)) return { ...base, reason: "촉매로 쓸 수 없는 아이템입니다." };
   }
   const bl = blessingFx(pc), tier = tierOf(target), canTranscend = bl.transcend || catalystEffects(catalyst ? catalystOf(catalyst) : null).transcend;
-  if (tier >= TIER_TRANSCEND) return { ...base, reason: "이미 최고 단계(흰색 10단계)까지 강화된 아이템입니다." };
-  if (tier >= TIER_MAX && !canTranscend) return { ...base, reason: "이미 최대 강화 단계(빨간색 9단계)입니다. 초월 강화는 토라그의 최상급 축복이나 토라그의 최상급 성유물 촉매가 있어야 시도할 수 있습니다." };
+  if (kind === "action" && tier >= TIER_TRANSCEND) return { ...base, reason: "이미 최고 단계(흰색 10단계)까지 강화된 아이템입니다." };
+  if (kind === "action" && tier >= TIER_MAX && !canTranscend) return { ...base, reason: "이미 최대 강화 단계(빨간색 9단계)입니다. 초월 강화는 토라그의 최상급 축복이나 토라그의 최상급 성유물 촉매가 있어야 시도할 수 있습니다." };
   const info = { target, material, catalyst, kind, tier, blessing: bl, transcend: !!canTranscend };
   const done = extra => {
     const odds = forgeOdds(service, npc, target, extra.material ?? null, { kind, catalyst, blessing: bl });
-    return { ok: true, reason: "", ...info, ...extra, odds, feeCp: forgeFeeCp(service, kind === "action" ? extra.material : target) };
+    return { ok: true, reason: "", ...info, ...extra, odds, feeCp: forgeFeeCp(service, target, kind) };
   };
   if (kind === "tune") {
     if (!bridge) return { ...base, reason: "Action Forge를 불러오는 중입니다." };
@@ -351,7 +359,7 @@ async function forgeStart({ serviceId, actorId, kind = "action", targetId, mater
     }
     // 강화 단계: 성공하면 오르고, 6단계 이상에서 실패하면 확률적으로 내려가며 부여된 행동의 횟수도 줄어듭니다.
     let tierAfter = tierBefore;
-    if (!destroyed) {
+    if (!destroyed && kind === "action") {
       if (GOOD(outcome)) tierAfter = Math.min(check.transcend ? TIER_TRANSCEND : TIER_MAX, tierBefore + 1);
       else if (tierBefore >= 6 && Math.random() * 100 < clamp(num(c.downgradeChance, 50), 0, 100)) {
         tierAfter = tierBefore - 1;

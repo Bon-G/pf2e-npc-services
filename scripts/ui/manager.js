@@ -18,8 +18,8 @@ function summary(s) {
     case "loan": return `${Object.entries(LOAN_KINDS).filter(([k]) => c[k]).map(([, l]) => l).join(", ")} · ${c.days}일 · 이자 ${c.interest}%`;
     case "rental": return `아이템 ${c.items?.length ?? 0}종 · 대여료 ${c.feePct}% · ${c.days}일`;
     case "blessing": return `${getDeity(game.actors.get(s.npcId)?.getFlag(ID, "faith"))?.name ?? "신앙 미지정"} · ${c.free ? "일일 무료" : "유료만"}${c.uncurse ? " · 해주" : ""}`;
-    case "smith": return `기본 ${c.baseChance}% · 수수료 ${c.feeBase}GP+레벨당 ${c.feePerLevel}GP${globalThis.game?.modules?.get("pf2e-action-forge")?.active ? "" : " · Action Forge 꺼짐(숨김)"}`;
-    case "guild": return `등급 ${(c.ranks ?? "").split("\n").filter(Boolean).length}단계 · 매일 물약 + 구조대`;
+    case "smith": return `기본 ${c.baseChance}% · 수수료 액션 ${c.feeActionPct ?? 20}% · 조정 ${c.feeTunePct ?? 50}% · 내구 ${c.feeDuraPct ?? 10}% · 경도 ${c.feeHardPct ?? 50}%${globalThis.game?.modules?.get("pf2e-action-forge")?.active ? "" : " · Action Forge 꺼짐(숨김)"}`;
+    case "guild": return `멤버십 회비 ${c.memberFeePct ?? 10}%/${c.memberDays ?? 30}일 · 등급 ${(c.ranks ?? "").split("\n").filter(Boolean).length}단계 · 대출 이자 ${c.loan_interest ?? 10}% · 대여 ${c.rental_feePct ?? 10}%`;
     case "informant": return `장면 ${(() => { try { return JSON.parse(c.scenes || "[]").length; } catch { return 0; } })() || "활성"}개 · 행운/불운 ${c.fortuneChance}%`;
     case "uncurse": return `비용 ${c.uncurseCostPct}%`;
     case "fortune": return `${c.price} GP · 효과 ${c.effectChance}% · ${{ crystal: "수정구", teacup: "찻잔", star: "별똥별" }[c.game]}`;

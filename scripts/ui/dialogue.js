@@ -166,7 +166,7 @@ export class DialogueApp extends NpcsApp {
   guildGuide() {
     const p = this.npc.getFlag(ID, "personality");
     const g = servicesFor(this.npc.id).find(s => s.type === "guild"), ranks = g ? ranksOf(g) : [];
-    const topics = ["intro", "potion"];
+    const topics = ["intro", "member", "potion"];
     if (ranks.some(r => r.perk === "random")) topics.push("random");
     if (ranks.some(r => r.perk === "choose")) topics.push("choose");
     for (const t of ["basic", "pro", "elite"]) if (ranks.some(r => r.rescue > 0 && r.team === t)) topics.push(t);

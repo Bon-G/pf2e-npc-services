@@ -14,7 +14,7 @@ import { paintTiers } from "./ui/tier-glow.js";
 import { registerGuildActions } from "./logic/guild.js";
 import { registerRescueHook } from "./logic/rescue.js";
 import { registerInformantActions } from "./logic/informant.js";
-import { registerAdminActions, advanceDay } from "./logic/admin.js";
+import { registerAdminActions, advanceDay, migrateGuild } from "./logic/admin.js";
 
 let ui_ = null;
 const loadUi = async () => (ui_ ??= {
@@ -25,6 +25,14 @@ const loadUi = async () => (ui_ ??= {
 
 Hooks.once("init", () => {
   registerSettings(() => { ui_?.refreshApps(); ui_?.syncAllTalkIcons(); });
+  game.settings.register(ID, "tokenDir", {
+    name: "임의 NPC 토큰 이미지 폴더", hint: "임의 NPC를 만들 때 토큰 이미지를 가져올 폴더입니다. 안에 서비스별 하위 폴더(대장장이, 사제, 모험가조합, 점술가, 해로우점술가, 마법사, 모험가, 희귀물품상인, 교관, 정보상)를 두면 해당 서비스 NPC에 맞는 이미지를 씁니다. 비워 두면 모듈 기본 폴더(modules/pf2e-npc-services/assets/tokens)를 씁니다. 토큰과 초상화는 파일 이름이 같은 것끼리 짝지어집니다.",
+    scope: "world", config: true, type: String, default: "", filePicker: "folder"
+  });
+  game.settings.register(ID, "portraitDir", {
+    name: "임의 NPC 초상화 이미지 폴더", hint: "임의 NPC의 초상화를 가져올 폴더입니다. 하위 폴더 구성과 이름 규칙은 토큰 폴더와 같습니다. 서비스 하위 폴더에 짝이 맞는 이미지가 없으면 상위 폴더, 그래도 없으면 다른 서비스 하위 폴더의 이미지를 씁니다. 비워 두면 modules/pf2e-npc-services/assets/portraits 입니다.",
+    scope: "world", config: true, type: String, default: "", filePicker: "folder"
+  });
   game.settings.register(ID, "autoRead", {
     name: "대화 지문 자동 읽기 (TTS)", hint: "NPC와 대화할 때 나오는 모든 지문을 소리 내어 읽습니다. 대화창 메뉴에서도 바꿀 수 있습니다.",
     scope: "client", config: true, type: Boolean, default: false
@@ -66,6 +74,7 @@ Hooks.on("renderApplicationV2", (app, html) => {
 
 Hooks.once("ready", async () => {
   if (game.system.id !== "pf2e") return ui.notifications.error("PF2e NPC Services는 pf2e 시스템 전용입니다.");
+  if (game.user.isGM) { try { if (await migrateGuild()) console.log(`${ID} | 대출·대여 서비스를 모험가 조합으로 합쳤습니다.`); } catch (err) { console.error(`${ID} | 조합 이전 실패`, err); } }
   const u = await loadUi();
   initSocket();
   for (const [type, fn] of Object.entries({ ...u.readingListeners, ...u.forgeListeners })) onBroadcast(type, fn);
